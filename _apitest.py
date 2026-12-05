@@ -47,8 +47,8 @@ def chk(name, cond, detail=""):
 
 print("== 基础接口 ==")
 s, j = get("/api/health")
-chk("health", s == 200 and j.get("version") == "0.3", str(j))
-chk("modes 含 book", "book" in j.get("modes", []), str(j.get("modes")))
+chk("health", s == 200 and j.get("ok") and j.get("version", "").startswith("0."), str(j))
+chk("modes 含 book（内部档位保留）", "book" in j.get("modes", []), str(j.get("modes")))
 chk("ocr_model", j.get("ocr_model") == "qwen3-vl:8b", j.get("ocr_model", ""))
 
 s, j = get("/api/history")
@@ -63,7 +63,10 @@ chk("batch 404", s == 404, str(j))
 with _opener.open(BASE + "/", timeout=10) as r:
     html = r.read().decode("utf-8")
 chk("首页渲染", r.status == 200 and "DeepRead" in html)
-chk("首页含整书模式", 'data-m="book"' in html)
+chk("首页模式卡分层", 'id="more-modes"' in html and 'id="more-toggle"' in html
+    and html.count('data-m=') >= 7)
+chk("首页 4 张高频主卡", all(f'data-m="{m}"' in html for m in ("deep", "distill", "persona", "sop7")))
+chk("首页无 quick/book 主卡", 'data-m="quick"' not in html and 'data-m="book"' not in html)
 chk("首页含对抗复核开关", 'id="critique"' in html)
 chk("首页含批量队列面板", 'id="queue"' in html)
 chk("首页多选上传", "multiple" in html)

@@ -25,6 +25,12 @@
   .mode.sel{border-color:var(--accent);background:#16222f;box-shadow:0 0 0 1px var(--accent)}
   .mode .t{font-weight:700;font-size:13.5px}
   .mode .d{font-size:11px;color:var(--muted);margin-top:3px;line-height:1.45}
+  .more-toggle{width:100%;margin-top:8px;padding:7px 10px;border:1px dashed var(--border);border-radius:8px;
+    background:transparent;color:var(--muted);font-size:11.5px;cursor:pointer;text-align:left;font-family:inherit;transition:.15s}
+  .more-toggle:hover{border-color:var(--accent);color:var(--accent)}
+  .more-toggle.on{border-style:solid;border-color:var(--accent);color:var(--accent);background:#16222f}
+  .modes.more{margin-top:8px}
+  .modes.more[hidden]{display:none}
   label{font-size:12px;color:var(--muted);display:block;margin-bottom:6px}
   input[type=text]{width:100%;background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--ink);padding:8px 10px;font-size:13px}
   textarea{width:100%;height:170px;background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--ink);padding:10px;font-size:13px;resize:vertical;font-family:inherit}
@@ -138,15 +144,18 @@
 <main>
   <div id="left">
     <div>
-      <label>精读模式 <span style="float:right;font-weight:400;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" id="quickmode" style="vertical-align:-2px"> 简版输出</span></label>
+      <label>精读模式 <span class="qswitch" style="float:right;font-weight:400;font-size:11px;color:var(--muted);cursor:pointer" title="仅深度精读生效：走快速要点，同缓存同管线，几乎不额外耗时"><input type="checkbox" id="quickmode" style="vertical-align:-2px"> 简版输出</span></label>
       <div class="modes" id="modes">
-        <div class="mode sel" data-m="deep"><div class="t">🔍 深度精读</div><div class="d">核心论点+论证结构+原文金句+置信度标注。短文自动单次通读直蒸，长文（5万字+）自动转整书分部精读</div></div>
+        <div class="mode sel" data-m="deep"><div class="t">🔍 深度精读</div><div class="d">核心论点+论证结构+原文金句+置信度标注。短文单次通读直蒸；≥1.2 万字且有章节骨架的论说文自动分章精读，≥5 万字自动分部精读</div></div>
+        <div class="mode" data-m="distill"><div class="t">🧪 萃猫蒸馏</div><div class="d">全书骨架 → 场景聚类 → 产出 N 个可导入的 SKILL.md 技能包，适合方法/经验类书籍</div></div>
+        <div class="mode" data-m="persona"><div class="t">🎭 人物精读</div><div class="d">蒸馏人而非书（nuwa 思想）：访谈/传记 → 认知操作系统卡 + 三重验证 + darwin 出题评测</div></div>
+        <div class="mode" data-m="sop7"><div class="t">📅 七天陪读包</div><div class="d">7 天深度阅读 SOP：建图+二八清单 → 精读段拆解 → 批判排雷/学派辩论 → 费曼面试+归档，按书型自动选打法</div></div>
+      </div>
+      <button type="button" class="more-toggle" id="more-toggle" aria-expanded="false">▾ 更多模式：🗺️ 知识地图 · 🎓 大白话讲解 · 🗒️ 纪传时间线</button>
+      <div class="modes more" id="more-modes" hidden>
         <div class="mode" data-m="map"><div class="t">🗺️ 知识地图</div><div class="d">观点-证据-数据-关系+Mermaid 导图</div></div>
         <div class="mode" data-m="feynman"><div class="t">🎓 大白话讲解</div><div class="d">费曼式：术语翻译+类比+追问问题</div></div>
-        <div class="mode" data-m="distill"><div class="t">🧪 萃猫蒸馏</div><div class="d">全书骨架 → 场景聚类 → 产出 N 个可导入的 SKILL.md 技能包（对标《城市生存自救指南》蒸馏成果），适合方法/经验类书籍</div></div>
         <div class="mode" data-m="notes"><div class="t">🗒️ 纪传+时间线</div><div class="d">纯叙事/历史书的读书笔记：导出 Obsidian 纪传卡片（双向链接）+ mermaid 时间线，落盘 reports/notes_*/</div></div>
-        <div class="mode" data-m="persona"><div class="t">🎭 人物精读</div><div class="d">蒸馏人而非书（nuwa 思想）：访谈/传记/自述 → 认知操作系统卡（RIA 思维框架/决策模式/表达DNA/金句逐字校验）+ 三重验证（跨域复现/问题生成力/认知排他）+ darwin 出题评测，落盘可导入的人物 SKILL.md</div></div>
-        <div class="mode" data-m="sop7"><div class="t">📅 七天陪读包</div><div class="d">7 天深度阅读 SOP：Day1 建图+二八清单 → 必精读段降维拆解 → 批判排雷/学派辩论 → 费曼面试+一页纸归档。按书的类型自动选打法（方法论/社科/文学三套 prompt，小说全程零剧透）</div></div>
       </div>
     </div>
     <div>
@@ -178,11 +187,11 @@
         <label class="opt"><input type="checkbox" value="map" checked> 🗺️ 知识地图</label>
         <label class="opt"><input type="checkbox" value="feynman" checked> 🎓 大白话讲解</label>
         <label class="opt"><input type="checkbox" value="distill"> 🧪 萃猫蒸馏</label>
-        <label class="opt"><input type="checkbox" value="book"> 📚 整书精读（慢）</label>
+        <label class="opt"><input type="checkbox" value="book"> 📚 整书精读（仅对比用）</label>
       </div>
       <button class="btn" id="cmp-go" style="width:100%">开始对比</button>
     </div>
-    <div class="hint" id="rec-hint">管线：切段 → 逐块提取 → 分层汇总 → 按模式成稿。叙事文本（小说/故事）自动前置 ≥1500 字故事梗概。31k 字 deep 约 8-13 分钟；book 整书模式按部数成倍增加。</div>
+    <div class="hint" id="rec-hint">管线：切段 → 逐块提取 → 分层汇总 → 按模式成稿。叙事文本（小说/故事）自动前置故事梗概。深度精读按长度自动升档：短文单次直蒸 → ≥1.2 万字且有章节骨架走分章精读 → ≥5 万字走分部精读（原整书模式，耗时按部数成倍增加）。勾选「简版输出」走快速要点，走同一缓存几乎不额外耗时。</div>
     <div id="queue">
       <h3>批量队列 <span id="q-sum"></span></h3>
       <div id="q-list" class="hint">多选文件后自动排队，单 worker 串行处理</div>
@@ -228,10 +237,24 @@ let MODE="deep", CURMD="", TIMER=null;
 /* 简版输出开关：deep 模式 + 勾选 → 实际走 quick（一句话总结+要点，最快） */
 const effMode=()=>(MODE==="deep"&&document.getElementById("quickmode")
   &&document.getElementById("quickmode").checked)?"quick":MODE;
+/* 低频模式（知识地图/大白话/纪传时间线）收进「更多模式」下拉，主面板只留高频卡 */
+const MORE_MODES=["map","feynman","notes"];
+const MORE_LABELS={map:"🗺️ 知识地图",feynman:"🎓 大白话讲解",notes:"🗒️ 纪传时间线"};
+const moreBox=document.getElementById("more-modes"), moreBtn=document.getElementById("more-toggle");
+function syncMore(){
+  const low=MORE_MODES.includes(MODE);
+  moreBtn.classList.toggle("on",low);
+  moreBtn.setAttribute("aria-expanded",moreBox.hidden?"false":"true");
+  moreBtn.textContent=low?("▾ 当前："+MORE_LABELS[MODE]+"（更多模式）")
+    :"▾ 更多模式：🗺️ 知识地图 · 🎓 大白话讲解 · 🗒️ 纪传时间线";
+}
+function openMore(open){moreBox.hidden=!open; syncMore();}
+moreBtn.onclick=()=>openMore(moreBox.hidden);
 document.querySelectorAll(".mode").forEach(el=>el.onclick=()=>{
   document.querySelectorAll(".mode").forEach(e=>e.classList.remove("sel"));
-  el.classList.add("sel"); MODE=el.dataset.m;
+  el.classList.add("sel"); MODE=el.dataset.m; syncMore();
 });
+syncMore();
 const drop=document.getElementById("drop"), fileEl=document.getElementById("file");
 drop.onclick=()=>fileEl.click();
 drop.ondragover=e=>{e.preventDefault();drop.classList.add("over")};
@@ -337,6 +360,7 @@ async function recommend(){
     });
     const el=document.querySelector('.mode[data-m="'+j.mode+'"]');
     el.classList.add("sel"); MODE=j.mode;
+    MORE_MODES.includes(MODE)?openMore(true):syncMore();
     el.insertAdjacentHTML("beforeend",
       '<div class="rec">★ 推荐 · '+esc(j.reason)+'</div>');
   }catch(e){}
