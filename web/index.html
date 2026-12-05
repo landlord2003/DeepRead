@@ -361,7 +361,7 @@ async function submit(){
 
 const STAGE={map:"逐块深读提取",reduce:"分层汇总",compose:"成稿",final:"成稿",
   story:"生成故事梗概",critique:"对抗式复核",ocr:"扫描件 OCR 识别",
-  book:"分部深读",parse:"解析文件",sop7:"七天陪读包"};
+  book:"分部深读",parse:"解析文件",sop7:"七天陪读包",chap:"分章精读"};
 function setBusy(b,msg){
   document.getElementById("go").disabled=b;
   document.getElementById("progress").style.display=b?"flex":"none";

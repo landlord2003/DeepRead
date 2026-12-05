@@ -72,5 +72,19 @@ if __name__ == "__main__":
         assert "方法论/实操" in md, "SOP 未按 method 类型成稿"
         assert "Day" in md or "第1天" in md or "第一天" in md, "7 天结构未还原"
     elif which == "hayek":
-        run("hayek")
+        md = run("hayek")
+        import deepread as _dr
+        txt = strip_note(io.open(DOCS["hayek"], encoding="utf-8").read())
+        outline = _dr.extract_outline(txt)
+        subs = re.findall(r"^###\s+(.+?)\s*$", md, re.M)
+        assert len(subs) >= len(outline), \
+            f"逐章覆盖不足：仅 {len(subs)} 节 / 骨架 {len(outline)} 节"
+        gap = _dr._outline_gap(md, txt)
+        assert not gap, f"章节遗漏：{gap}"
+        assert "章节覆盖自检" not in md, "仍有覆盖告警（章卡未装配完整）"
+        assert "可检验的判断与反证条件" in md
+        assert "结语" in md, "结语未覆盖"
+        for term in ("分段小结", "数据清单", "预筛原文段落", "原文段",
+                     "章卡", "中略"):
+            assert term not in md, f"内部术语泄漏：{term}"
     print("PASS", which)

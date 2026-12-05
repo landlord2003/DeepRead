@@ -465,7 +465,8 @@ FINAL_PROMPT = """你是中文精读主编。基于《{title}》的下列素材�
 {out}
 
 要求：忠实原文素材；素材里没有的结论必须标注"推断"；"原文金句"必须是给出的可用原句原样照抄；
-优先使用「预筛原文段落」与「故事梗概」中的细节——它们直接来自原文，比分段小结更可靠。"""
+优先使用「逐章原文采样」与「预筛原文段落」中的细节——它们直接来自原文，比分段小结更可靠；
+严禁在报告中写"分段小结""数据清单""卡片""预筛原文段落"等内部术语，引用出处一律写"原文"。"""
 
 # ---------------------------------------------------------------- 故事梗概
 
@@ -806,7 +807,7 @@ TYPE_LABELS = {
     "novel": "小说/故事", "prose": "散文/随笔", "comment": "时评/评论",
     "history": "历史/人文", "academic": "学术/研究", "tech": "技术/教程",
     "report": "报告/公文", "speech": "演讲/讲话", "method": "方法论/实操",
-    "general": "通用",
+    "longessay": "长论说文", "general": "通用",
 }
 CLASSIFY_MODEL = os.environ.get("DEEPREAD_CLASSIFY_MODEL", "qwen2.5:7b")
 
@@ -840,6 +841,9 @@ _TYPE_FEATURES = {
                "SOP", "方法论", "工作流", "实操", "话术", "禁忌", "易败",
                "触发条件", "自诊", "自检", "陪读", "精读范围", "刻意练习",
                "动作分解", "避坑"],
+    # 长论说文：思想评论文（区别于短时评 comment），结构性信号靠 extract_outline
+    "longessay": ["本文", "我们可以", "这个判断", "换句话说", "问题在于",
+                  "值得注意的是", "理论", "概念", "命题", "推论", "论证"],
 }
 _TYPE_REGEX = {
     "novel": r"第[零一二三四五六七八九十百两0-9]{1,6}[章回节卷部篇]",
@@ -864,6 +868,55 @@ def _type_scores(text: str) -> dict:
     return sc
 
 
+_OUTLINE_RE = re.compile(
+    r"^(?:#{1,4}\s*(?:第[零一二三四五六七八九十百两0-9]{1,6}[章节部篇部]\s*)?"
+    r"(?:[一二三四五六七八九十]+、)?[^\n#]{2,40}|"
+    r"第[零一二三四五六七八九十百两0-9]{1,6}[章节部篇][^\n]{0,40})$", re.M)
+
+
+def extract_outline(text: str, limit: int = 60) -> list:
+    """从原文提取章节标题骨架（程序侧零成本），供成稿强制逐章覆盖。
+
+    识别 markdown # 标题、中文序号（一、二、）、第X章/部/篇、导论/结语等。
+    返回 [(标题, 正文起始char位置), ...]，按出现顺序。"""
+    if not text:
+        return []
+    lines = text.splitlines()
+    out, pos = [], 0
+    # 若正文以 ## 及更深标题为主（≥3 个），则 # 级标题视为文档标题本身，
+    # 不当作一章（否则"书名"会被渲染成一节，与导论内容重复）
+    drop_h1 = sum(1 for ln in lines
+                  if re.match(r"^#{2,4}\s+\S", ln.strip())) >= 3
+    # 尾部 15% 常是笔记的「要点解析」等二次整理段（标题与正文重复），
+    # 不作为原文骨架，否则会要求成稿重复写一遍摘要
+    cutoff = int(len(text) * 0.78)
+    for ln in lines:
+        s = ln.strip()
+        if pos > cutoff and out:
+            break
+        if drop_h1 and re.match(r"^#\s+\S", s):
+            pos += len(ln) + 1
+            continue
+        if (2 <= len(s) <= 60 and (
+                s.startswith("#") or
+                re.match(r"^[一二三四五六七八九十]+、", s) or
+                re.match(r"^第[零一二三四五六七八九十百两0-9]{1,6}[章节部篇]", s) or
+                s in ("导论", "结语", "结论", "引言", "尾声", "后记"))):
+            title = re.sub(r"^#{1,4}\s*", "", s).strip()
+            # 过滤：分部标题（第X部）与文末整理段（"一、导论"式摘要重复）
+            # 分部是容器不是独立论证单元，逐章覆盖应以实际章节为准
+            if (not title or title in ("参考文献", "目录")
+                    or re.match(r"^第[一二三四五六七八九十百两0-9]+部(?:\s|、|$)", title)
+                    or any(title == t for t, _ in out)):   # 文末摘要重复标题，只取首次
+                pos += len(ln) + 1
+                continue
+            out.append((title[:50], pos))
+            if len(out) >= limit:
+                break
+        pos += len(ln) + 1
+    return out
+
+
 def classify_text(text: str, model: str = "", progress=None):
     """文本类型三级识别，返回 (type, confidence, method)。
 
@@ -871,6 +924,10 @@ def classify_text(text: str, model: str = "", progress=None):
     3. 失败回退规则结果。"""
     progress = progress or (lambda *a: None)
     sample = text[:60000]
+    # 结构优先：≥12000 字且 ≥6 个章节骨架 → 长论说文（思想评论文/长篇论证）
+    # 短时评 comment 结构只抓立场/修辞，会把长论说文压成 4 条论证链丢掉全部分论
+    if text_len(text) >= 12000 and len(extract_outline(text)) >= 6:
+        return "longessay", 0.85, "structure"
     sc = _type_scores(sample)
     ranked = sorted(sc.items(), key=lambda kv: -kv[1])
     top, top_s = ranked[0]
@@ -900,7 +957,7 @@ def classify_text(text: str, model: str = "", progress=None):
     try:
         progress("classify", 1, 1)
         raw = chat(p, model=model, num_ctx=4096, temperature=0.1)
-        m = re.search(r"(novel|prose|comment|method|history|academic|tech|report|speech|general)",
+        m = re.search(r"(novel|prose|comment|method|longessay|history|academic|tech|report|speech|general)",
                       raw.lower())
         if m:
             return m.group(1), 0.75, "llm"
@@ -1064,6 +1121,33 @@ TYPE_SPECS = {
              "这是给人照着用的工具型报告，不是对文章的评论分析——"
              "严禁写成'立场/修辞/话术'式的评论文。"),
 },
+"longessay": {
+    "out": """## 一句话总结
+（点出全文的核心主张与最终落点）
+## 全文要回答的核心问题
+（作者要检验/反驳/澄清的命题是什么，从什么前提出发，想说明什么）
+## 逐章梳理
+（**硬要求：按原文给定的章节骨架逐章覆盖，一章一节，节标题用原章节名**。
+ 每节写：本章要回答的问题 → 关键论证与反例 → 结论/在全文中的作用。
+ 有多少章写多少节，严禁遗漏、严禁只写前半部分、严禁把多章合并成一节）
+## 核心概念与思想资源
+（表格：概念/人名/理论 | 出处 | 在本文中的含义与作用）
+## 关键数据与案例
+（保留原文数字、时间、机构、事件，注明它们支撑了哪个论点是反例还是正例）
+## 可检验的判断与反证条件
+（作者给出的有期限/有指标/有反证条件的判断；没有则写"原文未给出可检验判断"）
+## 论证的边界与自设限制
+（作者自己承认的限度、排除的推论、反对的立场——区分"作者主张"与"作者反对"）
+## 原文金句（必须逐字照抄给定的「可用原句池」；数量 6-10 条，覆盖开头、中段、结尾）""",
+    "task": ("长论说文/思想评论文深度精读：这是万人万字级的长篇论说，**完整性是第一要求**。"
+             "必须严格按【原文章节骨架】逐章覆盖——作者用了多少个分论就写多少个分论，"
+             "每章的论证与结论都要落到，结尾部分（结语/结论）尤其不能丢。"
+             "重点提取：核心命题、各章论证链、概念与思想资源、支持或反驳的案例数据、"
+             "可检验判断与反证条件、作者自设的论证边界。"
+             "禁止把长文压成几条笼统的论证链，禁止只覆盖开头几章，"
+             "禁止在报告中写'分段小结''数据清单''预筛原文段落'等内部术语——"
+             "引用一律标注'原文'并回原文核对。"),
+},
 "report": {
     "out": """## 一句话总结
 ## 核心结论（≤3 条）
@@ -1121,6 +1205,11 @@ TYPE_PROFILES = {
                "stageb": "（本文为方法论/实操类：points 按步骤/天/阶段顺序提取，"
                          "quotes 收录模板与提示词的关键句原文，data 收录天数/条数/时限等结构数字）",
                "spec": TYPE_SPECS["method"]},
+    "longessay": {"label": TYPE_LABELS["longessay"],
+                  "stageb": "（本文为长论说文/思想评论文：points 严格按章节/分论顺序逐段提取，"
+                            "每一节都要有点；data 收录全部数字、时间、人名、机构、理论与著作名，"
+                            "quotes 收录各章的关键论断；严禁只提取开头章节）",
+                  "spec": TYPE_SPECS["longessay"]},
     "report": {"label": TYPE_LABELS["report"],
                "stageb": "（本文为报告/公文：data 收录全部关键数字与指标，points 区分结论/措施/要求）",
                "spec": TYPE_SPECS["report"]},
@@ -1737,6 +1826,30 @@ def _materials_block(core: dict, dtype: str, budget: int = 15000) -> str:
     if core.get("brief"):
         parts.append("【全书分析卡 · 人物称谓/术语以此为准，不得异写】\n"
                      + core["brief"].strip()[:2000])
+    # 0.5) 长论说文：章节骨架 + 每章原文采样（完整性硬约束，修复长文只写前半段）
+    # 2026-12-06 修正：采样总量必须有硬上限——19 章 ×1200 字会撑爆 num_ctx(12k)，
+    # Ollama 静默截断后模型只看到残片（报告反而只剩 5 章）。真正的解法是
+    # compose_final 里的分章精读子管线（core["chap_cards"]），此处仅作兜底。
+    if dtype == "longessay" and core.get("text") and not core.get("chap_cards"):
+        outline = extract_outline(core["text"])
+        if outline:
+            names = " → ".join(f"{i+1}.{t}" for i, (t, _) in enumerate(outline))
+            parts.append("【原文章节骨架 · 共 %d 节，成稿必须逐节覆盖，一章一节，节标题用原名】\n%s"
+                         % (len(outline), names))
+            samples, used = [], 0
+            for i, (name, start) in enumerate(outline):
+                if used >= 9000:
+                    break
+                end = outline[i + 1][1] if i + 1 < len(outline) else len(core["text"])
+                seg = core["text"][start:end].strip()[:420]
+                if seg:
+                    samples.append(f"[{name}] {seg}")
+                    used += len(seg)
+            if samples:
+                parts.append("【逐章原文采样 · 每章开头节选，可直接引用；来源一律写'原文'。\n"
+                             "硬要求：逐章梳理每节必须引用本节采样的内容，"
+                             "不得把别章的理论/人物/案例写进本章】\n"
+                             + "\n\n".join(samples))
     # 1) 原文通道：故事梗概（novel）
     if dtype == "novel" and core.get("story_summary"):
         parts.append("【全文故事梗概 · 直接依据原文写成，人物/时序以此为准】\n"
@@ -1771,6 +1884,21 @@ def _materials_block(core: dict, dtype: str, budget: int = 15000) -> str:
     def _total():
         return sum(len(p) for p in parts)
     while _total() > budget and len(parts) > 2:
+        # 长论说文的逐章采样是完整性核心，永不被砍
+        if dtype == "longessay":
+            for i in range(len(parts) - 1, -1, -1):
+                if parts[i].startswith("【预筛原文段落"):
+                    del parts[i]
+                    break
+            else:
+                # 预筛段砍完仍超：砍数据/实体聚合的最后一项
+                for i in range(len(parts) - 1, -1, -1):
+                    if parts[i].startswith("【全文数据") or parts[i].startswith("【高频实体"):
+                        del parts[i]
+                        break
+                else:
+                    break
+            continue
         for i in range(len(parts) - 1, -1, -1):
             if parts[i].startswith("【预筛原文段落"):
                 del parts[i]
@@ -1780,11 +1908,56 @@ def _materials_block(core: dict, dtype: str, budget: int = 15000) -> str:
     return "\n\n".join(parts)
 
 
-def compose_final(core: dict, mode: str, model: str = MODEL) -> str:
+_INTERNAL_TERM_RE = re.compile(
+    r"[（(]?(?:原文段\s*\d+|分段小结第?\s*\d+\s*[-—~至]\s*\d+\s*段|分段小结|"
+    r"数据清单|卡片|预筛原文段落|材料|要点卡片)[)）]?")
+
+
+def _scrub_internal_terms(report: str) -> str:
+    """清洗成稿里泄漏的引擎内部术语（分段小结第11-15段 → 删除），
+    这类标记会让读者误以为是原文引用，实为中间产物。"""
+    def repl(m):
+        return "" if m.group(0).startswith(("分段", "数据清单", "卡片", "预筛")) else "原文"
+    s = _INTERNAL_TERM_RE.sub(repl, report)
+    s = re.sub(r"[（(]\s*[)）]", "", s)          # 清洗后留下的空括号
+    s = re.sub(r"[，,]\s*[，,]", "，", s)
+    return s
+
+
+def _outline_gap(report: str, text: str) -> list:
+    """程序校验：原文章节标题在报告正文（逐章梳理节）中是否出现。
+    只比对逐章梳理段，避免结语/金句里偶然提及造成的假阳性。"""
+    outline = extract_outline(text)
+    if not outline:
+        return []
+    m = re.search(r"^##\s*逐章梳理\s*$(.*?)(?=^##\s|\Z)", report, re.M | re.S)
+    body = m.group(1) if m else report
+    return [name for name, _ in outline
+            if name not in body and name.split("、")[-1] not in body]
+
+
+def compose_final(core: dict, mode: str, model: str = MODEL,
+                  progress=None) -> str:
     """Stage D：基于公共中间产物按模式成稿。按文本类型选专属结构与素材。"""
     if mode not in MODES:
         raise ValueError(f"mode 必须是 {MODES}")
     dtype = core.get("dtype") or "general"
+    # 长论说文（deep）：走分章精读子管线——逐章读原文全文出章卡，
+    # 逐章梳理由章卡确定性装配，宏观五节单独成篇。彻底解决长文丢章节。
+    if mode == "deep" and dtype == "longessay" and core.get("text"):
+        if core.get("chap_cards") is None:
+            core["chap_cards"] = longessay_chapter_cards(core, model, progress)
+        if core.get("chap_cards"):
+            body = _compose_longessay(core, model)
+            body = _scrub_internal_terms(body)
+            body = annotate_quote_section(body, core.get("text", ""),
+                                          _norm(core.get("text", "")))
+            gap = _outline_gap(body, core.get("text", ""))
+            if gap:
+                body += ("\n\n---\n\n## ⚠️ 章节覆盖自检\n\n"
+                         "> 程序校验：以下章节未在报告中找到对应标题，可能遗漏：\n\n"
+                         + "\n".join(f"- {t}" for t in gap[:12]))
+            return body.strip() + "\n"
     spec = FINAL_SPEC[mode]
     task = spec["task"]
     if mode == "deep":
@@ -1794,12 +1967,21 @@ def compose_final(core: dict, mode: str, model: str = MODEL) -> str:
         else:
             task = task + (" '论据与置信度'表中'原文依据'一列的引用不得重复："
                            "同一句原文至多出现一次。")
+    budget = 26000 if dtype == "longessay" else 15000   # 长论说文需容纳逐章采样
     report = chat(FINAL_PROMPT.format(
         title=core["title"], task=task, quote_hint=_quote_hint(core),
         facts=_facts_hint(core),
-        materials=_materials_block(core, dtype if mode == "deep" else "general"),
+        materials=_materials_block(core, dtype if mode == "deep" else "general",
+                                   budget=budget),
         nchar=core["nchar"], out=spec["out"]), model=model)
     report = re.sub(r"^#+\s*(精读报告|深度精读|分析报告)[^\n]*\n+", "", report)
+    if dtype == "longessay":
+        report = _scrub_internal_terms(report)
+        gap = _outline_gap(report, core.get("text", ""))
+        if gap:
+            report += ("\n\n---\n\n## ⚠️ 章节覆盖自检\n\n"
+                       "> 程序校验：以下章节未在报告中找到对应标题，可能遗漏：\n\n"
+                       + "\n".join(f"- {t}" for t in gap[:12]))
     report = annotate_quote_section(report, core.get("text", ""),
                                     _norm(core.get("text", "")))
     return report.strip() + "\n"
@@ -1824,6 +2006,8 @@ def _header(core: dict, mode: str, extra: str = "") -> str:
     tail = (" · " + " · ".join(flags)) if flags else ""
     mid = ("全文直蒸" if core.get("read_path") == "fast"
            else f"{len(core.get('chunks') or [])} 块")
+    if core.get("chap_cards"):        # 长论说文走分章精读，块数无意义
+        mid = f"分章精读 {len(core['chap_cards'])} 章"
     return (f"# DeepRead {label}报告 · {core['title']}\n\n"
             f"> 模型 {core.get('model', MODEL)} · 全文 {core['nchar']} 字 · "
             f"{mid} · {time.strftime('%Y-%m-%d %H:%M')}{tail}\n\n")
@@ -1920,7 +2104,19 @@ def _prepare_core(text: str, title: str, model: str, mode: str, progress=None,
 
     stripped = re.sub(r"[ \t]+", " ", text).strip()
     story_sum = ""
-    if cached and cached.get("cards") and cached.get("intervals"):
+    _skip_map = False
+    if mode == "deep" and dtype == "longessay" and len(stripped) >= LONGESSAY_MAP_SKIP:
+        _nchap = len(extract_outline(stripped))
+        if _nchap >= LONGESSAY_MIN_CHAPS:
+            _skip_map = True
+            print(f"[longessay] 长论说文 {len(stripped)} 字 / {_nchap} 章："
+                  f"跳过分块深读，改用分章精读子管线")
+    if _skip_map:
+        # 分章管线会逐章读原文全文，切块 map/reduce 是重复劳动且会引入内部术语泄漏
+        core = {"title": title, "nchar": len(stripped),
+                "chunks": split_chunks(stripped), "cards": [], "intervals": [],
+                "model": model}
+    elif cached and cached.get("cards") and cached.get("intervals"):
         print(f"[cache] 命中：{len(cached['cards'])} 块卡片 / "
               f"{len(cached['intervals'])} 段小结，跳过逐块深读")
         core = {"title": title, "nchar": len(stripped),
@@ -1940,7 +2136,7 @@ def _prepare_core(text: str, title: str, model: str, mode: str, progress=None,
     core["is_narrative"] = (dtype == "novel")
     core["characters"] = aggregate_characters(core["cards"]) \
         if core["is_narrative"] else []
-    if story and mode in ("deep", "map", "book") and core["is_narrative"]:
+    if story and mode in ("deep", "map", "book", "compare") and core["is_narrative"]:
         if story_sum:
             core["story_summary"] = story_sum
             print("[cache] 故事梗概命中缓存")
@@ -1962,6 +2158,306 @@ def _prepare_core(text: str, title: str, model: str, mode: str, progress=None,
     core["quote_check"] = check_quotes(text, core["cards"])
     core["harvested"] = harvest_quotes(text, 15)
     return core
+
+
+# ================================================================
+# 分章精读子管线（长论说文专用，2026-12-06）
+# 病灶：长文把原文塞进一次成稿 prompt 必然超上下文（NUM_CTX 12k），
+# Ollama 静默截断 → 模型只看到残片，报告只剩前几章 / 张冠李戴。
+# 解法：按原文 ## 章节骨架分批把「每章原文全文」喂给模型做章卡（章内闭环，
+# 不跨章串味），再用章卡确定性装配「逐章梳理」——章数由骨架决定，
+# 覆盖率 100% 不依赖模型自觉；宏观五节（命题/概念/数据/判断/边界）再单独成篇。
+# ================================================================
+
+CHAP_CACHE_DIR = os.path.join(ROOT, "data", "chap_cache")
+LONGESSAY_MIN_CHAPS = int(os.environ.get("DEEPREAD_LONGESSAY_MIN_CHAPS", "5"))
+LONGESSAY_BATCH = int(os.environ.get("DEEPREAD_LONGESSAY_BATCH", "6000"))
+LONGESSAY_CHAP_CAP = int(os.environ.get("DEEPREAD_LONGESSAY_CHAP_CAP", "9000"))
+LONGESSAY_MAP_SKIP = int(os.environ.get("DEEPREAD_LONGESSAY_MAP_SKIP", "12000"))
+
+LONGESSAY_CHAP_PROMPT = """你是中文精读主编。下面给出《{title}》第 {a}-{b} 章（全书共 {n} 章）的**原文**。
+请**逐章通读**，为本章范围内的每一章各输出一张章卡。
+
+【本批章节原文】
+{chapters}
+
+只输出 JSON，格式：
+{{"chapters": [
+  {{"title": "章节标题（照抄原文，不要改写）",
+    "question": "本章要回答/检验的问题，一句话",
+    "argument": ["按原文推进顺序的论证步骤，3-5 条，每条一句完整判断（不是短语）"],
+    "evidence": ["本章出现的具体人名/理论/案例/数据/原句，照原文写"],
+    "conclusion": "本章结论，以及它在全文论证中起的作用",
+    "quotes": ["本章最值得原样保留的原句，逐字照抄 1-2 条"],
+    "concepts": ["本章引入或倚重的概念/人名/理论。原文明确提到文献名或年份时写成「科尔奈·软预算约束（《短缺经济学》1986）」，没提到就只写「科尔奈·软预算约束」，不得自行补出处"]}}
+]}}
+
+硬要求：
+1. **只写本批章节原文里确实出现的内容**——原文没提到的人名、理论、案例、数字，一律不得写入；
+2. 每张卡只落在这章自己的内容上，严禁把相邻章节的论证/事例挪过来顶替；
+3. argument 按原文的推进顺序，写成“作者先…再…由此…”式的判断句，不要写成泛泛评价；
+4. 本批共 {k} 章，必须输出 {k} 张卡，一章一张，不得合并、不得跳过、顺序与本批一致；
+5. 只输出 JSON，不要任何解释性文字。"""
+
+LONGESSAY_MACRO_PROMPT = """你是中文精读主编。《{title}》全文 {nchar} 字，已按原文 {nchap} 个章节逐章通读并提炼成章卡（见下）。
+请基于这些章卡写出报告的**宏观部分**——注意：**不要写「逐章梳理」**，那一节由程序用章卡逐章生成，你写了会被丢弃。
+
+严格按以下标题输出 Markdown：
+## 一句话总结
+（点出全文的核心主张与最终落点）
+## 全文要回答的核心问题
+**命题**：…（作者要检验/反驳/澄清什么）
+**前提**：…（从哪些前提出发）
+**目标**：…（想说明什么）
+## 核心概念与思想资源
+（表格：概念/人名/理论 | 出处 | 在本文中的含义与作用。只收章卡里出现过的，出处不确定就写“原文未注”）
+## 关键数据与案例
+（表格：数据/事件 | 支撑的论点 | 正例/反例。8-14 行，尽量覆盖各章；只收章卡里出现过的，数字照抄不得改写）
+## 可检验的判断与反证条件
+（编号列表 3-6 条。**只收作者自己给出的、带期限或带指标的判断**（形如「若…在 N 年内未改善，则…」），
+ 并给出作者自己指明的反证条件。**作者引用后反驳的观点不是"判断"，不得列入**——
+ 这类应放进「论证的边界与自设限制」。章卡里没有可检验判断就写"原文未给出可检验判断"）
+## 论证的边界与自设限制
+（表格：作者主张 | 作者反对。没有就写“原文未明示”）
+## 原文金句
+（4-10 条，只能从下方「可用原句池」逐字照抄，不得改写、不得另找）
+
+【逐章章卡】
+{cards}
+
+【可用原句池 · 程序侧逐字校验】
+{pool}
+
+硬要求：
+- 概念、数据、判断必须有章卡作为出处，章卡里没有的一律不得写入，宁缺勿编；
+- 表格里不要出现“章卡”“分段小结”“素材”等内部术语，一律写“原文”；
+- 标题行用 `## `，不要加粗、不要编号。"""
+
+
+def _chap_cache_path(text: str, model: str, gi: int) -> str:
+    h = hashlib.sha1((model + "\n" + text).encode("utf-8")).hexdigest()[:20]
+    return os.path.join(CHAP_CACHE_DIR, f"{h}_g{gi}.json")
+
+
+def _chap_cache_load(path: str):
+    if os.environ.get("DEEPREAD_NO_CACHE") == "1":
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and d.get("v") == 1 and isinstance(d.get("cards"), list):
+            return d["cards"]
+    except Exception:
+        return None
+    return None
+
+
+def _chap_cache_save(path: str, cards: list):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"v": 1, "cards": cards}, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _chapter_slice(text: str, start: int, end: int, limit: int) -> str:
+    """取一章原文；超长时头/中/尾三段采样（保证结尾结论不丢）。"""
+    seg = text[start:end].strip()
+    if len(seg) <= limit:
+        return seg
+    h = limit // 3
+    mid = len(seg) // 2
+    return (seg[:h] + "\n……\n" + seg[mid - h // 2: mid + h // 2]
+            + "\n……\n" + seg[-h:])
+
+
+def _body_end(text: str) -> int:
+    """探测文末重复标题段（如抓取笔记自带的「要点解析」把全书标题又列一遍），
+    返回正文真实结尾位置。保守策略：重复标题≥3 个且集中在文末 30% 才截断，
+    避免误伤正文里正常的「小结」类重复标题。"""
+    seen, dup_at, pos = {}, [], 0
+    for ln in text.splitlines():
+        m = re.match(r"^#{1,4}\s+(.+)$", ln.strip())
+        if m:
+            t = _norm_title(m.group(1))
+            if t:
+                if t in seen:
+                    dup_at.append(pos)
+                else:
+                    seen[t] = pos
+        pos += len(ln) + 1
+    n = len(text)
+    # 参考文献/参考书目/注释 附录：整段不属于正文，整章卡不该读它
+    m = re.search(r"^#{0,4}\s*(参考文献|参考书目|Bibliography|注\s*释)\s*$",
+                  text, re.M | re.I)
+    if m and m.start() > n * 0.60:
+        n = m.start()
+    if len(dup_at) >= 3 and dup_at[0] > n * 0.70:
+        return dup_at[0]
+    return n
+
+
+def _chapter_groups(outline: list, text: str) -> list:
+    """把章节按原文顺序分批，每批原文 ≤ LONGESSAY_BATCH 字、≤4 章。"""
+    groups, cur, cur_len = [], [], 0
+    body_end = _body_end(text)
+    for i, (name, start) in enumerate(outline):
+        end = outline[i + 1][1] if i + 1 < len(outline) else body_end
+        end = min(end, body_end)
+        seg = _chapter_slice(text, start, end, LONGESSAY_CHAP_CAP)
+        if cur and (cur_len + len(seg) > LONGESSAY_BATCH or len(cur) >= 4):
+            groups.append(cur)
+            cur, cur_len = [], 0
+        cur.append((i, name, seg))
+        cur_len += len(seg)
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def _norm_title(s: str) -> str:
+    return re.sub(r"[\s#*　·•\-—:：,，.。、\"'“”‘’()（）]", "", str(s or ""))
+
+
+def _align_chapter_cards(cards: list, batch: list) -> list:
+    """模型返回的章卡按标题对齐到骨架章节，标题一律用骨架原名（保覆盖）。"""
+    named = {}
+    for c in cards or []:
+        if isinstance(c, dict):
+            named.setdefault(_norm_title(c.get("title", "")), c)
+    out = []
+    for pos, (i, name, _seg) in enumerate(batch):
+        key = _norm_title(name)
+        c = named.get(key)
+        if c is None:
+            for k, v in named.items():
+                if k and (k in key or key in k):
+                    c = v
+                    break
+        if c is None:
+            c = cards[pos] if pos < len(cards) and isinstance(cards[pos], dict) else {}
+        c = dict(c)
+        c["title"] = name
+        out.append(c)
+    return out
+
+
+def longessay_chapter_cards(core: dict, model: str = MODEL, progress=None) -> list:
+    """长论说文：逐批读原文全文 → 章卡。按 (模型,全文) 分批复用缓存，断点续跑。"""
+    progress = progress or (lambda *a: None)
+    text = core.get("text") or ""
+    outline = extract_outline(text)
+    if len(outline) < LONGESSAY_MIN_CHAPS:
+        return []
+    groups = _chapter_groups(outline, text)
+    ntext = _norm(text)
+    all_cards = []
+    for gi, batch in enumerate(groups):
+        path = _chap_cache_path(text, model, gi)
+        ck = _chap_cache_load(path)
+        if ck is not None:
+            cards = _align_chapter_cards(ck, batch)
+            print(f"[chap] 第 {gi + 1}/{len(groups)} 批命中缓存（{len(cards)} 章）")
+        else:
+            progress("chap", gi, len(groups))
+            a, b = batch[0][0] + 1, batch[-1][0] + 1
+            body = "\n\n".join(f"### 第 {i + 1} 章 · {name}\n{seg}"
+                               for i, name, seg in batch)
+            prompt = LONGESSAY_CHAP_PROMPT.format(
+                title=core.get("title", "未命名"), a=a, b=b, n=len(outline),
+                k=len(batch), chapters=body)
+            cards = []
+            for attempt in range(2):
+                raw = chat(prompt, model=model, temperature=0.15 if attempt else 0.25)
+                try:
+                    obj = extract_json(raw)
+                    got = obj.get("chapters") if isinstance(obj, dict) else obj
+                    got = [c for c in (got or []) if isinstance(c, dict)]
+                except Exception:
+                    got = []
+                if got:
+                    cards = _align_chapter_cards(got, batch)
+                    break
+            if not cards:                       # 两次都失败：占位卡（不编造内容）
+                cards = [{"title": name, "question": "", "argument": [],
+                          "evidence": [], "conclusion": "", "quotes": [],
+                          "concepts": []} for _i, name, _seg in batch]
+            # 章卡金句程序侧逐字校验：原文找不到即丢弃，防模型自造引文
+            for c in cards:
+                c["quotes"] = [q for q in (c.get("quotes") or [])
+                               if str(q).strip() and _norm(str(q)) in ntext]
+            _chap_cache_save(path, cards)
+            print(f"[chap] 第 {gi + 1}/{len(groups)} 批完成（{len(cards)} 章）")
+        all_cards += cards
+        progress("chap", gi + 1, len(groups))
+    return all_cards
+
+
+def _render_chapter_section(cards: list) -> str:
+    """逐章梳理：直接由章卡渲染，章数=骨架章数，覆盖率不依赖模型自觉。"""
+    out = []
+    for c in cards:
+        if not isinstance(c, dict):
+            continue
+        out.append(f"### {str(c.get('title') or '未命名章节').strip()}")
+        q = str(c.get("question") or "").strip()
+        if q:
+            out.append(f"**本章要回答的问题**：{q}")
+        arg = [str(x).strip() for x in (c.get("argument") or []) if str(x).strip()]
+        if arg:
+            out.append("**论证推进**：")
+            out += [f"{i + 1}. {a}" for i, a in enumerate(arg)]
+        ev = [str(x).strip() for x in (c.get("evidence") or []) if str(x).strip()]
+        if ev:
+            out.append("**原文依据与事例**：" + "；".join(ev))
+        con = str(c.get("conclusion") or "").strip()
+        if con:
+            out.append(f"**结论与在全文中的作用**：{con}")
+        qq = [str(x).strip().strip("“”\"'‘’「」『』")
+              for x in (c.get("quotes") or []) if str(x).strip()]
+        qq = [x for x in qq if x]
+        if qq:
+            out.append("**原文原句**：" + " ".join(f"“{x}”" for x in qq))
+        out.append("")
+    return "\n".join(out).strip()
+
+
+def _compose_longessay(core: dict, model: str = MODEL) -> str:
+    """长论说文成稿：宏观五节由 LLM 写，逐章梳理由章卡确定性装配。"""
+    cards = core.get("chap_cards") or []
+    outline = extract_outline(core.get("text") or "")
+    # 章卡渲染给宏观调用（压缩为每章 2-4 行，避免又一次撑爆上下文）
+    brief = []
+    for c in cards:
+        if not isinstance(c, dict):
+            continue
+        arg = "；".join(str(x).strip() for x in (c.get("argument") or [])[:5]
+                       if str(x).strip())
+        ev = "；".join(str(x).strip() for x in (c.get("evidence") or [])[:5]
+                      if str(x).strip())
+        brief.append(f"【{c.get('title')}】问题：{c.get('question', '')}\n"
+                     f"  论证：{arg}\n  事例：{ev}\n"
+                     f"  结论：{c.get('conclusion', '')}\n"
+                     f"  概念：{'、'.join(str(x) for x in (c.get('concepts') or [])[:6])}")
+    pool = core.get("harvested") or harvest_quotes(core.get("text") or "", 15)
+    pool = ("\n".join(f"- “{q}”" for q in pool)
+            if pool else "（程序侧未筛出候选原句，“原文金句”一节可省略）")
+    macro = chat(LONGESSAY_MACRO_PROMPT.format(
+        title=core.get("title", "未命名"), nchar=core.get("nchar", 0),
+        nchap=len(outline) or len(cards), cards="\n".join(brief), pool=pool),
+        model=model)
+    macro = re.sub(r"^#+\s*(精读报告|深度精读|分析报告)[^\n]*\n+", "", macro).strip()
+    chap_md = _render_chapter_section(cards)
+    m = re.search(r"^##\s*核心概念与思想资源", macro, re.M)
+    if m:                                        # 逐章梳理插在核心问题之后
+        out = (macro[:m.start()].rstrip() + "\n\n---\n\n## 逐章梳理\n\n"
+               + chap_md + "\n\n---\n\n" + macro[m.start():].strip())
+    else:
+        out = macro.rstrip() + "\n\n---\n\n## 逐章梳理\n\n" + chap_md
+    return out
 
 
 # ---------------------------------------------------------------- 短文直蒸（deep 快速通道）
@@ -2001,6 +2497,8 @@ def deepread_deep_fast(text: str, title: str = "未命名", model: str = MODEL,
     md = chat(prompt, model=model)
     md = re.sub(r"^#+\s*(精读报告|深度精读|分析报告)[^\n]*\n+", "", md)
     md = annotate_quote_section(md, text, _norm(text))
+    if dtype == "longessay":
+        md = _scrub_internal_terms(md)
     core = {"title": title, "model": model, "nchar": n, "chunks": [text],
             "dtype": dtype or "general", "read_path": "fast",
             "is_narrative": False}
@@ -2061,7 +2559,7 @@ def deepread_text(text: str, title: str = "未命名", mode: str = "deep",
         progress("compose", 1, 1)
         return md, structured
     core = _prepare_core(text, title, model, mode, progress, story, dtype=dtype)
-    body = compose_final(core, mode, model)
+    body = compose_final(core, mode, model, progress)
     md = _header(core, mode)
     if core.get("story_summary"):
         n = text_len(core["story_summary"])
@@ -2099,7 +2597,9 @@ def deepread_compare(text: str, title: str, model: str = MODEL,
     返回 (各模式报告 dict, 合并版 md, 故事梗概)。"""
     progress = progress or (lambda *a: None)
     sel = [m for m in (modes or MODES) if m in MODES] or list(MODES)
-    core = _prepare_core(text, title, model, "deep", progress, story=story,
+    # 传 "compare" 而非 "deep"：长论说文的「跳过分块深读」只应作用于单模式 deep，
+    # 对比要同时产出 map/feynman 等模式，必须保留公共卡片
+    core = _prepare_core(text, title, model, "compare", progress, story=story,
                          dtype=dtype)
     reports = {}
     for i, mode in enumerate(sel):
