@@ -82,6 +82,9 @@ STAGE_INFO = {
     "compose":  ("成稿", "按模式结构组装最终报告", ""),
     "final":    ("成稿", "按模式结构组装最终报告", ""),
     "critique": ("对抗式复核", "四视角评审挑刺 + 主编回应", "4 视角评审"),
+    "sop7":     ("七天陪读包", "Day1 建图 → 必精读段降维拆解 → 批判/辩论 → "
+                 "面试与归档（按书的类型自动选方法论/社科/文学三套打法）",
+                 "Day1-7 全流程产出"),
 }
 
 
@@ -436,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "文本太短（至少50字）"}, 400)
                 return
             modes = [m for m in (body.get("modes") or [])
-                     if m in deepread.ALL_MODES]
+                     if m in deepread.COMPARE_MODES]
             if len(modes) < 2:
                 self._json({"error": "对比至少选择 2 种模式"}, 400)
                 return

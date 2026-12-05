@@ -56,7 +56,9 @@ BOOK_PART_MIN = int(os.environ.get("DEEPREAD_BOOK_PART_MIN", "900"))     # 每�
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 MODES = ("quick", "deep", "map", "feynman", "distill")   # 模式对比可自选的基础模式
-ALL_MODES = MODES + ("book", "notes", "persona")
+ALL_MODES = MODES + ("book", "notes", "persona", "lineage",
+                     "sop7")  # sop7=7天深度阅读陪读包（2026-12-05）
+COMPARE_MODES = MODES + ("book",)     # 对比面板允许的组合（排除单报告模式）
 
 
 # ================================================================ 工具
@@ -291,7 +293,10 @@ MAX_CTX = int(os.environ.get("DEEPREAD_MAX_CTX", "16384"))   # 自动提升上�
 
 def chat(prompt: str, system: str = "", json_mode: bool = False,
          model: str = MODEL, retries: int = 2, images=None,
-         num_ctx: int = NUM_CTX, temperature: float = 0.3) -> str:
+         num_ctx: int = NUM_CTX, temperature: float = 0.3,
+         think=None) -> str:
+    # think=None ⇒ 保持 Ollama 默认（老模式逐字不变）；lineage 逐字层传 False
+    # 关 thinking 提速，推理层传 True 换取有依据链的归纳。Ollama >=0.40 支持。
     # 上下文预算检查：中文 ≈1字/token，超出则报警并自动提升（上限 MAX_CTX），
     # 杜绝 Ollama 超限静默截断导致的质量损失。
     est = int((len(prompt) + len(system)) * 1.08) + 384
@@ -312,6 +317,8 @@ def chat(prompt: str, system: str = "", json_mode: bool = False,
         "options": {"temperature": temperature, "num_ctx": num_ctx},
         "messages": ([{"role": "system", "content": system}] if system else []) + [msg],
     }
+    if think is not None:
+        body["think"] = bool(think)
     if json_mode:
         body["format"] = "json"
     data = json.dumps(body).encode("utf-8")
@@ -1903,6 +1910,19 @@ def deepread_text(text: str, title: str = "未命名", mode: str = "deep",
                   story: bool = True, dtype: str = ""):
     """单模式入口：返回 (markdown报告, 结构化dict)。dtype 可手动指定文本类型。"""
     progress = progress or (lambda *a: None)
+    if mode == "lineage":
+        # 并联导出：不走 _prepare_core / compose_final（那正是编史实的源头）
+        import deepread_lineage
+        cfg = {"author": "", "date": "", "source_file": "",
+               "tradition": "china",
+               "limit": int(os.environ.get("DEEPREAD_LINEAGE_LIMIT", "0")),
+               "progress": os.environ.get("DEEPREAD_LINEAGE_PROGRESS") or None}
+        blob = deepread_lineage.run_lineage(sys.modules[__name__], text, title, cfg)
+        st = {"title": title, "mode": "lineage", "model": model,
+              "lineage": blob,
+              "nchar": len(text),
+              "report": ""}
+        return "", st
     if mode == "book":
         return deepread_book(text, title, model, progress, critique=critique,
                              story_min=STORY_MIN_CHARS, dtype=dtype)
@@ -1912,6 +1932,8 @@ def deepread_text(text: str, title: str = "未命名", mode: str = "deep",
         return deepread_notes(text, title, model, progress, dtype=dtype)
     if mode == "persona":
         return deepread_persona(text, title, model, progress, dtype=dtype)
+    if mode == "sop7":
+        return deepread_sop7(text, title, model, progress, dtype=dtype)
     if mode not in MODES:
         raise ValueError(f"mode 必须是 {ALL_MODES}")
     core = _prepare_core(text, title, model, mode, progress, story, dtype=dtype)
@@ -2488,6 +2510,425 @@ def deepread_notes(text: str, title: str = "未命名", model: str = MODEL,
         "dtype": core.get("dtype", "general"),
         "entities": len(data["entities"]), "timeline": len(data["timeline"]),
         "out_dir": out_dir, "files": rendered["files"], "report": md,
+    }
+    return md, structured
+
+
+# ============================================================ sop7
+# 7天深度阅读陪读包（方法论来源：《一周啃完一本书：7天深度阅读 SOP》）
+# 三类书差异化：tool(方法论/商业/工具) / sci(社科/历史/哲学) / novel(文学/小说/传记)
+# 交互式 SOP → 一次性批量管线：陪读材料全部产出，面试/思辨题附参考答案要点，
+# 由读者自行作答后对照。忠于原文 4 规则写入 system。
+
+
+SOP7_SYSTEM = (
+    "你是我的专属深度阅读教练。严格遵守 4 条规则："
+    "1.忠于原文：所有解释和提炼必须严格基于给出的文本，关键观点标注依据，"
+    "严禁自行脑补文本中没有的内容；"
+    "2.拒绝敷衍总结：不用空泛的鸡汤语言概括，保留作者的论证逻辑、"
+    "关键概念和反直觉洞察；"
+    "3.严禁剧透：在标明“零剧透”的任务中，绝不透露指定范围之外的剧情、"
+    "反转或核心结论；"
+    "4.倒逼思考：讲完一个核心概念后，向我提出 1 个有启发性的追问。")
+
+
+def _sop7_seg_map(core: dict, cap: int = 30) -> str:
+    """分段地图：段号+段小结截断，供 Day1 建模 / Day5-7 全书级调用。"""
+    pat = re.compile(r"[\r\n]+")
+    lines = []
+    for i, iv in enumerate(core["intervals"]):
+        lines.append(f"第{i + 1}段：{pat.sub(' ', str(iv))[:150]}")
+    out = "\n".join(lines)
+    if len(core["intervals"]) > cap:
+        out = ("\n".join(lines[:cap])
+               + f"\n（共 {len(core['intervals'])} 段，仅展示前 {cap} 段）")
+    return out
+
+
+SOP7_DAY1_TOOL = """我已上传整本书。请完成 Day 1“全书建模”，严格基于给出的分段地图（第N段即全书第N个部分），按以下 4 部分输出 JSON：
+{{
+  "core_question": ["作者归根结底想解决的 1-3 个具体问题，每条一句话"],
+  "core_method": "最底层的核心方法论，2-3 句",
+  "skeleton": ["逻辑骨架：还原全书推演关系，说明上一部分如何引出下一部分，不要抄目录，4-8 条"],
+  "must_read": [承载全书 80% 核心模型与干货的段落号（1-based，2-4 个）],
+  "must_read_why": "为什么是这几段，2 句内",
+  "skim": ["可略读/跳读的段落号及理由：重复案例、励志铺垫或边缘内容"],
+  "checklist": [{{"step": "执行步骤", "trigger": "触发条件", "pitfall": "常见失败原因"}}]
+}}
+要求：checklist 先忽略书中故事铺垫，把方法提炼成 5-8 步执行清单；must_read 总数不超过 4 个。
+
+【全书分段地图】
+{segmap}"""
+
+SOP7_DIVE_TOOL = """我读到了第 {sid} 段（对应“{seg_hint}”），这是 Day1 圈定的必精读部分。以下是该部分原文要点摘录。请做“降维拆解”，按以下结构输出 Markdown：
+### 日常场景重讲
+用一个普通人每天都会遇到的职场或生活场景，重新解释这一段最核心的概念/模型；
+### 作者想纠正的直觉
+作者在这里最想纠正我们哪一种常见错误直觉；
+### 正例 / 反例
+各举一个例子，帮我明确它的适用边界（严格基于原文要点，不得脑补书中没有的内容）；
+### 追问 1
+向我提出 1 个有启发性的追问，检验我是否真的看懂。
+
+【第 {sid} 段原文要点】
+{material}"""
+
+SOP7_DAY5_TOOL = """我已读完主体内容（全书分段地图如下）。请跳出作者立场，扮演一位严谨的实战顾问和反方辩手，输出 Markdown：
+### 隐藏前提与失效边界
+这套方法论依赖于哪些没有明说的前提条件？在什么情况下它会完全失效？
+### 争议与局限
+基于书中内容本身可指出的逻辑盲区、以偏概全或论证薄弱处（区分“书内可指出的”与“书外通识补充”，书外内容请标注〔书外补充〕）；
+### 最容易踩的 2 个误区
+普通人照搬这本书，最容易掉进哪 2 个误区？
+
+【全书分段地图】
+{segmap}
+【Day 1 建模结论】
+{day1md}"""
+
+SOP7_DAY6_TOOL = """请把这本书的核心框架绑定到读者的现实场景。读者未提供个人情况，请输出一份“现实映射自诊包”（Markdown）：
+### 3 个典型场景
+基于本书主题，最常见的 3 类读者困境（如决策偏差、习惯难养成、方法落地难等，须与本书核心模型直接相关）；
+### 书中框架诊断
+每个场景：书中哪 2-3 个具体概念能解释它？按作者框架，最该改掉的 1 个具体行为习惯是什么？
+### 自诊引导
+给读者 3 个填空式问题，引导其把自身处境代入书中框架。
+
+【全书分段地图】
+{segmap}"""
+
+SOP7_DAY7_TOOL = """今天是 Day 7 复盘日，输出两部分 Markdown：
+
+## 费曼面试
+请扮演一位逻辑极度严谨的面试官，基于全书最核心的 3 个模型，设计 3 道具体的现实场景难题。每题格式：
+**第 N 题（场景题干）**
+- 考察模型：xx（注明对应原书第几段）
+- 参考答案要点：3-5 条（供作答后对照，不设标准话术）
+
+## 一页纸读书归档
+1. **一句话核心收获**（不是书籍简介，而是最能启发行动的一句话）；
+2. **3 个最值得带走的核心模型**（每个不超过 100 字，注明出处段落号）；
+3. **1 个值得保留的质疑点**（引用 Day 5 批判结论）；
+4. **3 条未来两周内可立刻执行的微行动**（必须具体到“在什么场景下，做什么动作”）。
+
+【全书分段地图】
+{segmap}
+【Day 1 核心问题与骨架】
+{day1md}
+【Day 5 批判结论】
+{critique}"""
+
+# ---- 社科/历史/哲学 ----
+
+SOP7_DAY1_SCI = """我已上传整本书。请完成社科/历史/哲学类书籍的 Day 1 导览，严格基于给出的分段地图，输出 JSON：
+{{
+  "proposition": "作者试图解释的宏大历史/社会/哲学现象，1-2 句",
+  "drive": "他给出的核心解释变量（第一推动力），1-2 句",
+  "spine": ["宏观脉络：按时间顺序或思想演进顺序梳理全书底层叙事主线，4-8 条，说明各段如何递进"],
+  "must_read": [全书论证最精彩、信息密度最高的核心转折点段落号（1-based，2-4 个）],
+  "skim": "偏史料例证、可速读的段落号及理由",
+  "terms": [{{"term": "专有名词/时代背景", "def": "两句话讲透"}}]
+}}
+要求：terms 列 5 个阅读本书前必须先懂的核心专有名词或时代背景。
+
+【全书分段地图】
+{segmap}"""
+
+SOP7_DIVE_SCI = """我在读第 {sid} 段（对应“{seg_hint}”），信息量很大。以下是该段原文要点摘录。请做“因果链拆解”，按以下结构输出 Markdown：
+### 极简时间轴 / 因果链
+厘清这一段的关键转折点（用箭头链表示，如 A → B → C）；
+### 理论逻辑通俗拆解
+用通俗语言拆解这一段最晦涩的理论逻辑，不要丢掉作者的核心推演步骤；
+### 归因校验
+这一段最核心的因果关系是什么？指出 1 个读者最容易忽略的关键背景因素；
+### 追问 1
+向我提出 1 个直击本质的追问。
+
+【第 {sid} 段原文要点】
+{material}"""
+
+SOP7_DAY5_SCI = """我已读完主体内容。社科/历史领域没有唯一真理，请帮我打破这本书的单一视角，输出 Markdown：
+### 作者的立场底色
+这套叙事背后隐含了怎样的历史观、哲学立场或方法论偏好？（须从书内论证中找证据）
+### 反方视角
+学术界针对本书核心观点，通常存在哪些截然不同的解释路径或著名反方立场？（书内无法直接给出，请基于书内论证指出“哪些结论最依赖单一证据链”，再以〔书外补充〕标注可能的对立解释方向）
+### 过度简化嫌疑
+书中哪些史实或推论存在“过度简化”或“事后诸葛亮”的嫌疑？
+
+【全书分段地图】
+{segmap}
+【Day 1 命题与脉络】
+{day1md}"""
+
+SOP7_DAY6_SCI = """请把这本书最核心的 2-3 条历史规律或社会运行逻辑类比到当下（Markdown）：
+### 核心规律提炼
+从书中提炼 2-3 条底层规律（注明出处段落号）；
+### 今日镜像
+逐条类比到我们今天正在发生的现实（AI 浪潮、经济周期、组织变化等），说明哪些底层人性或结构规律从未改变；
+### 类比的边界
+指出这类历史类比最容易失真的一点。
+
+【全书分段地图】
+{segmap}"""
+
+SOP7_DAY7_SCI = """今天是 Day 7 复盘日，输出两部分 Markdown：
+
+## 思辨追问
+请围绕这本书最核心的 2 个争议性命题，各设计 1 道直击本质的问题。每题格式：
+**命题 N（争议点陈述）**
+- 追问：xxx
+- 正方要点：3 条（作者立场，注明出处段落）
+- 反方要点：3 条（对立立场，书外内容标注〔书外补充〕）
+
+## 认知升级归档
+1. **刷新的固有认知**：这本书最可能刷新读者哪 1 个原本习以为常的认知？
+2. **3 条值得长期保留的底层规律/观察视角**（附出处段落号）；
+3. **作者观点的 1 个核心局限或反方补充视角**（引用 Day 5 辩论结论）；
+4. **150 字书评草稿**：基于本书内容向朋友推荐并客观评价。
+
+【全书分段地图】
+{segmap}
+【Day 1 命题与脉络】
+{day1md}
+【Day 5 反方辩论】
+{critique}"""
+
+# ---- 文学/小说/传记（零剧透）----
+
+SOP7_DAY1_NOVEL = """我准备开始读这本书。严格禁止透露任何故事情节、人物命运、反转或结局！
+请仅作为“展前导览员”，用 500 字以内输出 Markdown：
+### 时代与创作背景
+（基于文本可判断的信息，判断不出就明说，严禁脑补）
+### 风格与进入点
+这本书的叙事结构、语言风格有什么特别之处？阅读前几十页时最容易劝退读者的点是什么，该带着什么心态去读？
+### 值得留意的暗线
+在不剧透的前提下，提醒我可以重点留意的 2-3 个意象、主题或写作手法。
+
+【开篇原文（仅此前 {head_chars} 字，严禁超出此范围推断后续）】
+{head}"""
+
+SOP7_BUDDY_NOVEL = """我是刚读完前几章的读者，这是“截至当前进度”的伴读包素材（人物观察按出场频次排列，全部来自已读范围）。请整理输出 Markdown：
+### 防脸盲人物表
+截至目前已出场核心人物的关系简表：名字、关系、性格特征及目前做过的最关键一件事（严格只用素材中信息，不推断未出场人物）；
+### 意象与背景注释
+从素材中挑 2-3 个反复出现的意象或背景元素，结合可判断的时代背景，说明可能藏着什么弦外之音（标明是推测）；
+### 追问 1
+向我提出 1 个关于当前情节的开放性问题。
+
+【已出场人物观察（人名｜出场块数｜关系事实）】
+{characters}
+【开篇段小结（仅覆盖前 {head_segs} 段）】
+{head_iv}"""
+
+SOP7_TALK_NOVEL = """我已完整读完全书，现在可以解除剧透限制了！请以一位敏锐、有共情力的文学书友身份复盘这本书（Markdown）：
+### 前后呼应
+回头看全书结构，作者在前半部分埋下的最精妙的伏笔或前后呼应（基于分段地图与人物事实，不脑补）；
+### 人物深剖
+从主要人物中选 1 个最值得剖析的角色，结合全书细节剖析其内心挣扎、命运必然性；
+### 一个没有标准答案的问题
+向我提 1 个最能触及人性深处的问题，并给出你自己的理解供对照。
+
+【全书分段地图】
+{segmap}
+【主要人物事实清单】
+{characters}"""
+
+SOP7_CARD_NOVEL = """请整理《私人阅读纪念卡》（Markdown）：
+### 最戳中我的 3 句摘录
+从下列原文候选金句中选 3 句（保持逐字准确，不得改写；候选不足 3 句才允许从分段小结中摘原句并注明）；
+### 情绪底色与主题回味
+这本书留给读者的核心情绪底色与主题回味，200 字以内，不要写成中学阅读理解标准答案；
+### 延伸阅读
+基于本书的元素，推荐 2 本气质相近或形成有趣对照的延伸阅读书目（附一句推荐理由，标注〔书外推荐〕）。
+
+【原文候选金句（逐字摘自原文）】
+{quotes}
+【全书分段地图】
+{segmap}"""
+
+
+def deepread_sop7(text: str, title: str = "未命名", model: str = MODEL,
+                  progress=None, dtype: str = "") -> "tuple[str, dict]":
+    """sop7 七天深度阅读陪读包：Day1 建图 → Day2-4 降维拆解 → Day5-6 批判连接
+    → Day7 输出闭环。按书的类型自动选 tool / sci / novel 三套打法
+    （novel 零剧透：导览只用开篇，伴读包只用已出场人物事实）。
+    复用 _prepare_core（命中深读缓存时不重复逐块深读）。"""
+    progress = progress or (lambda *a: None)
+    core = _prepare_core(text, title, model, "sop7", progress,
+                         story=False, dtype=dtype)
+    dtype = core.get("dtype", "general")
+    if dtype == "novel":
+        variant = "novel"
+    elif dtype in ("history", "academic", "prose"):
+        variant = "sci"
+    else:
+        variant = "tool"
+    segmap = _sop7_seg_map(core)
+    nseg = len(core["intervals"])
+
+    def step(k, total):
+        progress("sop7", k, total)
+
+    if variant == "novel":
+        total = 4
+    else:
+        total = 3 + 4 + 3          # Day1 + 拆解(≤4) + Day5/6/7×2
+    k = 0
+
+    # ---------- Day 1 ----------
+    k += 1
+    step(k, total)
+    day1_json, day1_md, dives = None, "", []
+    if variant == "novel":
+        head = re.sub(r"[ \t]+", " ", text).strip()[:5000]
+        raw = chat(SOP7_DAY1_NOVEL.format(head_chars=len(head), head=head),
+                   system=SOP7_SYSTEM, model=model, temperature=0.4)
+        day1_md = raw
+    else:
+        tpl = SOP7_DAY1_TOOL if variant == "tool" else SOP7_DAY1_SCI
+        try:
+            day1_json = extract_json(chat(
+                tpl.format(segmap=segmap), system=SOP7_SYSTEM,
+                model=model, json_mode=True, temperature=0.3))
+        except Exception as e:
+            day1_json = {"error": str(e)[:200]}
+        if not isinstance(day1_json, dict):
+            day1_json = {"error": "Day1 返回格式异常"}
+        if variant == "tool":
+            day1_md = (
+                f"### 核心问题\n" + "\n".join(
+                    f"- {q}" for q in (day1_json.get("core_question") or []))
+                + f"\n\n**核心方法论**：{day1_json.get('core_method', '')}"
+                + "\n\n### 逻辑骨架\n" + "\n".join(
+                    f"- {s}" for s in (day1_json.get("skeleton") or []))
+                + f"\n\n### 二八法则阅读清单\n"
+                + f"- **必精读**：第 {'、'.join(str(s) for s in (day1_json.get('must_read') or []))} 段"
+                + f"——{day1_json.get('must_read_why', '')}\n"
+                + "- **可略读**：" + "；".join(
+                    str(s) for s in (day1_json.get("skim") or []))
+                + "\n\n### 操作检查表\n" + "\n".join(
+                    f"{i}. **{c.get('step', '')}**（触发：{c.get('trigger', '')}"
+                    f"｜易败于：{c.get('pitfall', '')}）"
+                    for i, c in enumerate(day1_json.get("checklist") or [], 1)))
+        else:
+            day1_md = (
+                f"### 终极命题\n{day1_json.get('proposition', '')}\n\n"
+                f"**核心解释变量**：{day1_json.get('drive', '')}\n\n"
+                "### 宏观脉络\n" + "\n".join(
+                    f"- {s}" for s in (day1_json.get("spine") or []))
+                + f"\n\n### 重点段落\n- **必精读**：第 "
+                + "、".join(str(s) for s in (day1_json.get("must_read") or []))
+                + " 段\n- **可速读**：" + str(day1_json.get("skim", ""))
+                + "\n\n### 术语与背景词典\n" + "\n".join(
+                    f"- **{t.get('term', '')}**：{t.get('def', '')}"
+                    for t in (day1_json.get("terms") or [])))
+
+    # ---------- Day 2-4 降维拆解 ----------
+    if variant != "novel":
+        ids = []
+        for s in (day1_json.get("must_read") or []):
+            try:
+                s = int(s)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= s <= nseg and s not in ids:
+                ids.append(s)
+        if not ids:                       # LLM 未给有效段号 → 均匀兜底
+            ids = sorted({max(1, min(nseg, round(nseg * f)))
+                          for f in (0.15, 0.45, 0.75)})[:3]
+        ids = ids[:4]
+        total = 1 + len(ids) + 3          # Day1 + 拆解 + Day5/6/7
+        for sid in ids:
+            k += 1
+            step(k, total)
+            hint = re.sub(r"[\r\n]+", " ", str(
+                core["intervals"][sid - 1]))[:80] if sid <= nseg else ""
+            mat = _seg_materials(core, [sid], budget=6000)
+            tpl = SOP7_DIVE_TOOL if variant == "tool" else SOP7_DIVE_SCI
+            dives.append((sid, chat(tpl.format(sid=sid, seg_hint=hint,
+                                               material=mat),
+                                    system=SOP7_SYSTEM, model=model,
+                                    temperature=0.4)))
+
+    # ---------- Day 5-7 ----------
+    critique = ""
+    if variant == "novel":
+        k += 1; step(k, total)            # Day 2-5 伴读包
+        chars = core.get("characters") or []
+        char_lines = "\n".join(
+            f"- {nm}｜出场 {n} 块｜{'；'.join(str(r) for r in (rs or [])[:6])}"
+            for nm, n, rs in chars[:15]) or "（无人物观察数据）"
+        head_segs = min(2, nseg)
+        buddy = chat(SOP7_BUDDY_NOVEL.format(
+            characters=char_lines, head_segs=head_segs,
+            head_iv="\n".join(str(core["intervals"][i]) for i in
+                              range(head_segs))),
+            system=SOP7_SYSTEM, model=model, temperature=0.4)
+        k += 1; step(k, total)            # Day 6-7 书友对谈
+        talk = chat(SOP7_TALK_NOVEL.format(segmap=segmap,
+                                           characters=char_lines),
+                    system=SOP7_SYSTEM, model=model, temperature=0.4)
+        k += 1; step(k, total)            # Day 7 纪念卡
+        quotes = "\n".join(f"- {q}" for q in (core.get("harvested") or []))
+        card = chat(SOP7_CARD_NOVEL.format(quotes=quotes or "（无候选）",
+                                           segmap=segmap),
+                    system=SOP7_SYSTEM, model=model, temperature=0.4)
+        md = (f"# 《{title}》七天陪读包（文学版 · 零剧透）\n\n"
+              f"> 类型：{TYPE_LABELS.get(dtype, dtype)}｜"
+              f"{core['nchar']} 字 / {len(core['chunks'])} 块 / {nseg} 段｜"
+              f"模型 {model}\n\n"
+              "**用法**：Day1 读导览入戏 → Day2-5 自己安静读原文，卡壳时看伴读包"
+              " → 读完全书再来看书友对谈与纪念卡。对谈与纪念卡含剧透，请读完再用。\n\n---\n\n"
+              "## Day 1｜零剧透背景导览\n\n" + day1_md
+              + "\n\n---\n\n## Day 2-5｜无剧透伴读包（读到前几章卡壳时用）\n\n" + buddy
+              + "\n\n---\n\n## Day 6-7｜书友对谈（⚠️ 含全书剧透，读完再看）\n\n" + talk
+              + "\n\n---\n\n## Day 7｜私人阅读纪念卡\n\n" + card)
+        structured = {
+            "title": title, "mode": "sop7", "variant": variant,
+            "model": model, "nchar": core["nchar"],
+            "nchunks": len(core["chunks"]), "nseg": nseg,
+            "dtype": dtype, "report": md,
+        }
+        return md, structured
+
+    # tool / sci 公共 Day5 → Day6 → Day7
+    k += 1; step(k, total)                # Day 5 批判
+    tpl5 = SOP7_DAY5_TOOL if variant == "tool" else SOP7_DAY5_SCI
+    critique = chat(tpl5.format(segmap=segmap, day1md=day1_md[:2500]),
+                    system=SOP7_SYSTEM, model=model, temperature=0.4)
+    k += 1; step(k, total)                # Day 6 现实映射
+    tpl6 = SOP7_DAY6_TOOL if variant == "tool" else SOP7_DAY6_SCI
+    reality = chat(tpl6.format(segmap=segmap), system=SOP7_SYSTEM,
+                   model=model, temperature=0.4)
+    k += 1; step(k, total)                # Day 7 面试 + 归档
+    tpl7 = SOP7_DAY7_TOOL if variant == "tool" else SOP7_DAY7_SCI
+    finale = chat(tpl7.format(segmap=segmap, day1md=day1_md[:2500],
+                              critique=critique[:2500]),
+                  system=SOP7_SYSTEM, model=model, temperature=0.4)
+
+    dive_md = "\n\n---\n\n".join(
+        f"### 第 {sid} 段降维拆解\n\n{d}" for sid, d in dives)
+    vname = {"tool": "方法论/商业/工具版", "sci": "社科/历史/哲学版"}[variant]
+    md = (f"# 《{title}》七天陪读包（{vname}）\n\n"
+          f"> 类型：{TYPE_LABELS.get(dtype, dtype)}｜"
+          f"{core['nchar']} 字 / {len(core['chunks'])} 块 / {nseg} 段｜"
+          f"模型 {model}\n\n"
+          "**用法**：Day1 看地图定精读范围 → Day2-4 自己逐字读必精读段原文，"
+          "卡壳时看降维拆解 → Day5-6 对照批判与场景自诊 → Day7 先自答面试题，"
+          "再对照参考要点，最后把归档存进笔记。面试题先自己作答再看要点，"
+          "否则就是流畅度错觉。\n\n---\n\n"
+          "## Day 1｜建地图\n\n" + day1_md
+          + "\n\n---\n\n## Day 2-4｜必精读段降维拆解\n\n"
+          + (dive_md or "（Day 1 未圈出有效精读段）")
+          + "\n\n---\n\n## Day 5｜批判性排雷\n\n" + critique
+          + "\n\n---\n\n## Day 6｜现实映射\n\n" + reality
+          + "\n\n---\n\n## Day 7｜输出闭环\n\n" + finale)
+    structured = {
+        "title": title, "mode": "sop7", "variant": variant,
+        "model": model, "nchar": core["nchar"],
+        "nchunks": len(core["chunks"]), "nseg": nseg,
+        "dtype": dtype, "must_read": (day1_json or {}).get("must_read") or [],
+        "report": md,
     }
     return md, structured
 
@@ -3333,7 +3774,20 @@ def main():
     md, st = deepread_text(text, title, args.mode, args.model, progress,
                            critique=args.critique, story=not args.no_story,
                            dtype=args.type)
-    if args.mode == "notes":
+    if args.mode == "lineage":
+        lineage_json = os.environ.get("DEEPREAD_LINEAGE_OUT") or (
+            os.path.splitext(args.out)[0] + ".lineage.json" if args.out else
+            os.path.join(ROOT, "reports",
+                         f"{time.strftime('%Y%m%d_%H%M%S')}_{title[:20]}_lineage.json"))
+        os.makedirs(os.path.dirname(lineage_json), exist_ok=True)
+        json.dump(st["lineage"], open(lineage_json, "w", encoding="utf-8"),
+                  ensure_ascii=False, indent=1)
+        vb = st["lineage"]["verbatim_layer"]["stats"]
+        rb = st["lineage"]["reasoning_layer"]["stats"]
+        print(f"OK lineage -> {lineage_json}")
+        print(f"   逐字 {vb['viewpoints_kept']} 条 / 推理 {rb['core_views']} 条 / "
+              f"{len(st['lineage']['source']['volumes'])} 卷 ({time.time()-t0:.0f}s)")
+    elif args.mode == "notes":
         # notes 是多文件导出（cards/时间线/索引），目录已在引擎内落盘
         out_dir = st.get("out_dir", "")
         print(f"OK notes -> {out_dir}")
