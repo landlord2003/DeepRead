@@ -98,21 +98,33 @@
   .modal-mask{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;z-index:50}
   .modal-mask.show{display:flex}
   .modal{width:min(760px,94vw);max-height:82vh;background:var(--panel);border:1px solid var(--border);border-radius:14px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 48px rgba(0,0,0,.4)}
-  .modal .mhead{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border)}
-  .modal .mhead h3{margin:0;font-size:15px;flex:1}
-  .modal .mtool{display:flex;align-items:center;gap:10px;padding:10px 18px;border-bottom:1px solid var(--border);font-size:12px;color:var(--muted)}
-  .modal .mtool button{padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--ink);font-size:12px;cursor:pointer}
-  .modal .mtool button:hover{border-color:var(--accent)}
-  .modal .mtool button:disabled{opacity:.4;cursor:not-allowed}
-  .modal .mtool button.danger:hover{border-color:#e5534b;color:#e5534b}
-  .modal .mlist{overflow-y:auto;flex:1}
-  .mrow{display:flex;align-items:center;gap:10px;padding:9px 18px;border-bottom:1px solid var(--border);font-size:12.5px}
-  .mrow:hover{background:var(--card)}
-  .mrow .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;color:var(--ink)}
-  .mrow .nm:hover{color:var(--accent)}
-  .mrow .meta{font-size:11px;color:var(--muted);opacity:.8;flex:0 0 auto}
-  .mrow .act{cursor:pointer;opacity:.65;flex:0 0 auto}
-  .mrow .act:hover{opacity:1}
+  /* ---------- 右栏页签 ---------- */
+  #rtabs{display:flex;gap:6px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--panel);align-items:center}
+  .rtab{border:1px solid var(--border);background:transparent;color:var(--muted);border-radius:8px;padding:6px 16px;font-size:12.5px;cursor:pointer}
+  .rtab:hover{color:var(--ink);border-color:var(--accent)}
+  .rtab.sel{background:#16222f;color:var(--accent);border-color:var(--accent);font-weight:700}
+  .rtab .cnt{font-size:10.5px;opacity:.75;margin-left:3px}
+  /* ---------- 历史报告卡片页 ---------- */
+  #page-report{flex:1;display:flex;flex-direction:column;overflow:hidden}
+  #page-hist{flex:1;display:none;flex-direction:column;overflow:hidden}
+  #htool{display:flex;align-items:center;gap:10px;padding:10px 18px;border-bottom:1px solid var(--border);font-size:12px;color:var(--muted);flex-wrap:wrap}
+  #htool button{padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--ink);font-size:12px;cursor:pointer}
+  #htool button:hover{border-color:var(--accent)}
+  #htool button:disabled{opacity:.4;cursor:not-allowed}
+  #htool button.danger:hover{border-color:#e5534b;color:#e5534b}
+  #hsearch{background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--ink);padding:6px 10px;font-size:12px;width:180px}
+  #hlist{flex:1;overflow-y:auto;padding:14px 18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:10px;align-content:start}
+  .hcard{border:1px solid var(--border);border-radius:10px;background:var(--card);padding:10px 12px;cursor:pointer;transition:.15s;display:flex;flex-direction:column;gap:6px}
+  .hcard:hover{border-color:var(--accent);background:#1a2028}
+  .hcard.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .hcard .hc-top{display:flex;align-items:center;gap:7px}
+  .hcard .chip{font-size:10px;padding:1px 8px;border-radius:99px;border:1px solid var(--accent);color:var(--accent);flex-shrink:0}
+  .hcard .chip.dir{border-color:#bc8cff;color:#bc8cff}
+  .hcard .nm{flex:1;font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .hcard .hc-meta{font-size:10.5px;color:var(--muted);display:flex;gap:8px;align-items:center}
+  .hcard .hc-act{display:flex;gap:8px;font-size:13px;flex-shrink:0}
+  .hcard .hc-act span{cursor:pointer;opacity:.6}
+  .hcard .hc-act span:hover{opacity:1}
   @media(max-width:900px){main{grid-template-columns:1fr}#left{display:none}}
 </style>
 <link rel="stylesheet" href="/vendor/theme.css">
@@ -177,19 +189,15 @@
       <h3>批量队列 <span id="q-sum"></span></h3>
       <div id="q-list" class="hint">多选文件后自动排队，单 worker 串行处理</div>
     </div>
-    <div id="hist">
-      <h3 style="display:flex;align-items:center;justify-content:space-between">
-        <span>历史报告（reports/）</span>
-        <span style="display:flex;gap:6px">
-          <span id="hist-manage" title="打开历史报告管理" style="cursor:pointer">🗂</span>
-          <span id="hist-refresh" title="刷新列表" style="cursor:pointer">🔄</span>
-          <span id="hist-open" title="打开 reports 文件夹" style="cursor:pointer">📂</span>
-        </span>
-      </h3>
-      <div id="hist-list" class="hint">加载中…</div>
-    </div>
   </div>
   <div id="right">
+    <div id="rtabs">
+      <button class="rtab sel" id="tab-report" onclick="showTab('report')">📄 精读报告</button>
+      <button class="rtab" id="tab-hist" onclick="showTab('hist')">🗂 历史报告<span class="cnt" id="hist-count"></span></button>
+      <span style="flex:1"></span>
+      <span class="hint" id="tab-hint">点击卡片查看 · 勾选后可批量删除</span>
+    </div>
+    <div id="page-report">
     <div id="progress"><span id="stage">准备中</span><div class="bar"><i id="barfill"></i></div><span id="pct"></span></div>
     <div id="stageinfo" style="display:none"></div>
     <div id="stepsbox" style="display:none">
@@ -201,30 +209,22 @@
       <button onclick="downloadMd()">下载 Markdown</button>
       <button onclick="copyMd()">复制全文</button>
     </div>
+    </div>
+    <div id="page-hist">
+      <div id="htool">
+        <label style="display:flex;align-items:center;gap:5px;margin:0;cursor:pointer">
+          <input type="checkbox" id="hm-all" onchange="histSelectAll(this.checked)"> 全选
+        </label>
+        <button class="danger" id="hm-del" onclick="histDelete()" disabled>🗑 删除所选</button>
+        <button onclick="loadHist()">🔄 刷新</button>
+        <button onclick="openFolder('')">📂 reports 文件夹</button>
+        <span style="flex:1"></span>
+        <input type="text" id="hsearch" placeholder="搜索报告名…" oninput="drawHist()">
+      </div>
+      <div id="hlist"></div>
+    </div>
   </div>
 </main>
-
-<!-- 历史报告管理弹层 -->
-<div class="modal-mask" id="hist-mask">
-  <div class="modal">
-    <div class="mhead">
-      <h3>🗂 历史报告管理</h3>
-      <span class="hint" id="hm-count"></span>
-      <span class="act" title="关闭" style="cursor:pointer;font-size:16px" onclick="closeHistModal()">✕</span>
-    </div>
-    <div class="mtool">
-      <label style="display:flex;align-items:center;gap:5px;margin:0;cursor:pointer">
-        <input type="checkbox" id="hm-all" onchange="histSelectAll(this.checked)"> 全选/全不选
-      </label>
-      <button class="danger" id="hm-del" onclick="histDelete()" disabled>🗑 删除所选</button>
-      <button onclick="openFolder('')">📂 reports 文件夹</button>
-      <button onclick="renderHistModal()">🔄 刷新</button>
-      <span style="flex:1"></span>
-      <span class="hint">📁=蒸馏技能包目录 · 点名称或 👁 查看 · 📂 打开所在文件夹</span>
-    </div>
-    <div class="mlist" id="hm-list"></div>
-  </div>
-</div>
 <script>
 let MODE="deep", CURMD="", TIMER=null;
 document.querySelectorAll(".mode").forEach(el=>el.onclick=()=>{
@@ -495,7 +495,16 @@ document.getElementById("reset").onclick=()=>{
   document.getElementById("stageinfo").style.display="none";
 };
 
-/* ---------- 历史报告点击打开 ---------- */
+/* ---------- 右栏页签切换 ---------- */
+function showTab(t){
+  document.getElementById("tab-report").classList.toggle("sel",t==="report");
+  document.getElementById("tab-hist").classList.toggle("sel",t==="hist");
+  document.getElementById("page-report").style.display=t==="report"?"flex":"none";
+  document.getElementById("page-hist").style.display=t==="hist"?"flex":"none";
+  if(t==="hist")loadHist();
+}
+
+/* ---------- 历史报告卡片页 ---------- */
 async function loadReportFile(fn){
   const j=await (await fetch("/api/file?name="+encodeURIComponent(fn))).json();
   if(j.error){alert(j.error);return}
@@ -503,6 +512,7 @@ async function loadReportFile(fn){
   document.getElementById("report").innerHTML=render(j.md);
   document.getElementById("actions").style.display="flex";
   document.getElementById("report").scrollTop=0;
+  showTab("report");
 }
 function downloadMd(){
   const b=new Blob([CURMD],{type:"text/markdown"});
@@ -516,72 +526,70 @@ async function openFolder(name){
   const j=await(await fetch("/api/open_folder?name="+encodeURIComponent(name||""))).json();
   if(j.error)alert("打开失败: "+j.error);
 }
-document.getElementById("hist-open").onclick=()=>openFolder("");
-document.getElementById("hist-refresh").onclick=loadHist;
-async function loadHist(){
-  const j=await (await fetch("/api/history")).json();
-  document.getElementById("hist-list").innerHTML=j.items.length
-    ? j.items.map(i=>{
-        const icon=i.type==="dir"?"📁":"📄";
-        const act=i.type==="dir"
-          ?`openFolder('${esc(i.file)}')`
-          :`loadReportFile('${esc(i.file)}')`;
-        const size=i.type==="dir"?"技能包":fmtSize(i.size);
-        return `<div class="it" title="${esc(i.file)}" onclick="${act}">${icon} ${esc(i.file.slice(0,30))}
-          <span style="float:right;opacity:.55">${size} <span title="打开所在文件夹" style="cursor:pointer" onclick="event.stopPropagation();openFolder('${esc(i.file)}')">📂</span></span></div>`;
-      }).join("")
-    : "点击即可打开报告";
-}
 function fmtSize(n){
   if(n>1048576)return (n/1048576).toFixed(1)+"M";
   if(n>1024)return Math.round(n/1024)+"K";
   return n+"B";
 }
-
-/* ---------- 历史报告管理弹层 ---------- */
-let HISTITEMS=[], HISTSEL=new Set();
-document.getElementById("hist-manage").onclick=openHistModal;
-document.getElementById("hist-mask").addEventListener("click",e=>{
-  if(e.target.id==="hist-mask")closeHistModal();});
-function openHistModal(){renderHistModal();
-  document.getElementById("hist-mask").classList.add("show")}
-function closeHistModal(){document.getElementById("hist-mask").classList.remove("show")}
-async function renderHistModal(){
+/* 文件名 → {title, mode, modeName} */
+const MODE_NAMES={quick:"快速要点",deep:"深度精读",map:"知识地图",feynman:"大白话",
+  distill:"萃猫蒸馏",book:"整书精读",notes:"纪传时间线",persona:"人物精读",
+  compare:"模式对比",sop7:"七天陪读包"};
+function parseHist(fn,type){
+  if(type==="dir"){
+    const m=fn.match(/^distill_(\d{8}_\d{6})_(.+)$/);
+    return m?{title:m[2],mode:"distill",ts:m[1]}:{title:fn.replace(/^distill_/,""),mode:"distill",ts:""};
+  }
+  const m=fn.match(/^(\d{8}_\d{6})_(.*)_(\w+|对比)\.md$/);
+  if(m&&MODE_NAMES[m[3]])return{title:m[2],mode:m[3],ts:m[1]};
+  return{title:fn.replace(/\.md$/,""),mode:"",ts:""};
+}
+async function loadHist(){
+  let items=[];
   try{
-    const j=await(await fetch("/api/history")).json();
-    HISTITEMS=j.items||[];HISTSEL.clear();
-  }catch(e){HISTITEMS=[]}
-  drawHistModal();
+    const j=await (await fetch("/api/history")).json();
+    items=j.items||[];
+  }catch(e){}
+  HISTITEMS=items;HISTSEL.clear();
+  document.getElementById("hist-count").textContent=items.length?(" "+items.length):"";
+  drawHist();
 }
-function drawHistModal(){
-  document.getElementById("hm-count").textContent=
-    HISTSEL.size?`已选 ${HISTSEL.size} / ${HISTITEMS.length} 项`:`共 ${HISTITEMS.length} 项`;
+function drawHist(){
+  const kw=(document.getElementById("hsearch").value||"").trim().toLowerCase();
+  const rows=kw?HISTITEMS.filter(i=>i.file.toLowerCase().includes(kw)):HISTITEMS;
   document.getElementById("hm-del").disabled=!HISTSEL.size;
-  document.getElementById("hm-all").checked=
-    HISTITEMS.length>0&&HISTSEL.size===HISTITEMS.length;
-  document.getElementById("hm-list").innerHTML=HISTITEMS.length
-    ? HISTITEMS.map(i=>{
-        const icon=i.type==="dir"?"📁":"📄";
-        const size=i.type==="dir"?"技能包":fmtSize(i.size);
-        const f=esc(i.file), t=i.type||"file";
-        const d=new Date(i.mtime), ds=`${d.getMonth()+1}-${d.getDate()} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
-        return `<div class="mrow">
-          <input type="checkbox" ${HISTSEL.has(i.file)?"checked":""} onchange="histToggle('${f}',this.checked)">
-          <span>${icon}</span>
-          <span class="nm" title="${f}" onclick="histView('${f}','${t}')">${esc(i.file)}</span>
-          <span class="meta">${size} · ${ds}</span>
-          <span class="act" title="查看" onclick="histView('${f}','${t}')">👁</span>
-          <span class="act" title="打开所在文件夹" onclick="openFolder('${f}')">📂</span>
-        </div>`;
+  document.getElementById("hm-all").checked=rows.length>0&&rows.every(i=>HISTSEL.has(i.file));
+  document.getElementById("hlist").innerHTML=rows.length
+    ? rows.map(i=>{
+        const p=parseHist(i.file,i.type), f=esc(i.file), t=i.type||"file";
+        const chip=t==="dir"?'<span class="chip dir">技能包</span>'
+          :(p.mode?'<span class="chip">'+esc(MODE_NAMES[p.mode]||p.mode)+"</span>":"");
+        const d=new Date(i.mtime);
+        const ds=`${d.getMonth()+1}-${String(d.getDate()).padStart(2,"0")} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
+        return `<div class="hcard ${HISTSEL.has(i.file)?"sel":""}" data-f="${f}" onclick="histView('${f}','${t}')">
+          <div class="hc-top">${chip}<span class="nm" title="${f}">${esc(p.title)}</span>
+            <span class="hc-act" onclick="event.stopPropagation()">
+              <span title="查看" onclick="histView('${f}','${t}')">👁</span>
+              <span title="打开所在文件夹" onclick="openFolder('${f}')">📂</span>
+            </span></div>
+          <div class="hc-meta"><span>${t==="dir"?"技能包":fmtSize(i.size)}</span><span>${ds}</span>
+            <span style="flex:1"></span>
+            <input type="checkbox" ${HISTSEL.has(i.file)?"checked":""} onclick="event.stopPropagation();histToggle('${f}',this.checked)" title="加入删除选择">
+          </div></div>`;
       }).join("")
-    : '<div class="hint" style="padding:20px">暂无报告</div>';
+    : '<div class="hint" style="padding:30px;text-align:center">暂无报告（'+(kw?"无匹配":"精读完成后自动出现在这里")+'）</div>';
 }
-function histToggle(f,on){on?HISTSEL.add(f):HISTSEL.delete(f);drawHistModal()}
+let HISTITEMS=[], HISTSEL=new Set();
+function histToggle(f,on){on?HISTSEL.add(f):HISTSEL.delete(f);drawHist()}
 function histSelectAll(on){
-  HISTSEL=on?new Set(HISTITEMS.map(i=>i.file)):new Set();drawHistModal()}
+  const kw=(document.getElementById("hsearch").value||"").trim().toLowerCase();
+  const rows=kw?HISTITEMS.filter(i=>i.file.toLowerCase().includes(kw)):HISTITEMS;
+  rows.forEach(i=>on?HISTSEL.add(i.file):HISTSEL.delete(i.file));
+  drawHist();
+}
 function histView(f,t){
   if(t==="dir"){openFolder(f);return}
-  loadReportFile(f);closeHistModal();
+  loadReportFile(f);
 }
 async function histDelete(){
   if(!HISTSEL.size)return;
@@ -596,7 +604,7 @@ async function histDelete(){
     if(r.error){alert("删除失败: "+r.error);return}
     if(r.errors&&r.errors.length)alert("部分删除失败:\n"+r.errors.join("\n"));
   }catch(e){alert("删除失败: "+e.message)}
-  loadHist();renderHistModal();
+  loadHist();
 }
 function esc(s){return (s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;")}
 
@@ -646,6 +654,7 @@ function render(md){
     p.textContent="● "+j.model;p.classList.add("ok");
   }catch(e){document.getElementById("model-pill").textContent="● 服务未连接"}
   loadHist();
+  if(location.hash==="#hist")showTab("hist");
 })();
 </script>
 </body>
