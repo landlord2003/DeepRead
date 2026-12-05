@@ -60,6 +60,18 @@ ALL_MODES = MODES + ("book", "notes", "persona", "lineage",
                      "sop7")  # sop7=7天深度阅读陪读包（2026-12-05）
 COMPARE_MODES = MODES + ("book",)     # 对比面板允许的组合（排除单报告模式）
 
+# 报告头部标注用的精读方法中文名（2026-12-05 老吴要求：报告须注明精读方法）
+MODE_LABELS = {
+    "quick": "⚡ 快速要点", "deep": "🔍 深度精读", "map": "🗺️ 知识地图",
+    "feynman": "🎓 大白话讲解", "distill": "🧪 萃猫蒸馏", "book": "📚 整书精读",
+    "notes": "🗒️ 纪传+时间线", "persona": "🎭 人物精读",
+    "lineage": "🧬 思想谱系", "sop7": "📅 七天陪读包",
+}
+# deep 模式短文直蒸阈值：≤ 此字数（且非叙事）跳过分块管线，全文单次通读成稿。
+# 借鉴视频工具要点解析的准确性来源：全文在模型眼前，无跨块丢失、无多层改写漂移。
+# 设 0 可禁用（回退完整深读管线）。
+DEEPREAD_FAST_MAX = int(os.environ.get("DEEPREAD_FAST_MAX", "6000"))
+
 
 # ================================================================ 工具
 
@@ -1755,7 +1767,8 @@ def compose_final(core: dict, mode: str, model: str = MODEL) -> str:
 
 
 def _header(core: dict, mode: str, extra: str = "") -> str:
-    flags = []
+    label = MODE_LABELS.get(mode, mode)
+    flags = [f"精读方法：{label}（{mode}）"]
     dtype = core.get("dtype")
     if dtype and dtype != "general":
         conf = core.get("dtype_conf", "")
@@ -1768,9 +1781,11 @@ def _header(core: dict, mode: str, extra: str = "") -> str:
     if extra:
         flags.append(extra)
     tail = (" · " + " · ".join(flags)) if flags else ""
-    return (f"# DeepRead {mode} 报告 · {core['title']}\n\n"
+    mid = ("全文直蒸" if core.get("read_path") == "fast"
+           else f"{len(core.get('chunks') or [])} 块")
+    return (f"# DeepRead {label}报告 · {core['title']}\n\n"
             f"> 模型 {core.get('model', MODEL)} · 全文 {core['nchar']} 字 · "
-            f"{len(core['chunks'])} 块 · {time.strftime('%Y-%m-%d %H:%M')}{tail}\n\n")
+            f"{mid} · {time.strftime('%Y-%m-%d %H:%M')}{tail}\n\n")
 
 
 # ---------------------------------------------------------------- 对抗式复核
@@ -1908,6 +1923,55 @@ def _prepare_core(text: str, title: str, model: str, mode: str, progress=None,
     return core
 
 
+# ---------------------------------------------------------------- 短文直蒸（deep 快速通道）
+
+FAST_DEEP_PROMPT = """你是中文精读主编。下面是《{title}》的**全文**（{nchar} 字，一次完整给出，无需分段）。
+请通读全文后完成深度精读：{task}
+
+输出 Markdown，结构如下（标题原样使用）：
+{out}
+
+要求：
+- 忠实原文，文中没有的结论必须标注“推断”；
+- “原文金句”一节只能逐字照抄下方可用原句池里的句子，不得改写、不得自己另找；
+- “论据与置信度”表格里“原文依据”的引用不得重复（同一句原文至多出现一次）；
+- 全文已在眼前，直接给出分析，不要出现“分段”“素材”“卡片”等转述口吻。
+
+【可用原句池 · 已程序侧逐字校验】
+{pool}
+
+【全文】
+{text}"""
+
+
+def deepread_deep_fast(text: str, title: str = "未命名", model: str = MODEL,
+                       dtype: str = "") -> "tuple[str, dict]":
+    """deep 短文直蒸：≤DEEPREAD_FAST_MAX 字（且非叙事文本）时跳过分块深读管线，
+    全文单次通读成稿。借鉴视频工具要点解析的准确性机制：单层改写、全文可见、
+    金句仍走程序侧逐字校验（harvest_quotes 原句池 + annotate_quote_section 回标）。"""
+    n = text_len(text)
+    quotes = harvest_quotes(text, 15)
+    pool = ("\n".join(f"- “{q}”" for q in quotes)
+            if quotes else "（程序侧未筛出候选原句，“原文金句”一节可省略）")
+    spec = FINAL_SPEC["deep"]
+    prompt = FAST_DEEP_PROMPT.format(title=title, nchar=n, task=spec["task"],
+                                     out=spec["out"], pool=pool, text=text)
+    md = chat(prompt, model=model)
+    md = re.sub(r"^#+\s*(精读报告|深度精读|分析报告)[^\n]*\n+", "", md)
+    md = annotate_quote_section(md, text, _norm(text))
+    core = {"title": title, "model": model, "nchar": n, "chunks": [text],
+            "dtype": dtype or "general", "read_path": "fast",
+            "is_narrative": False}
+    md = _header(core, "deep") + md.strip() + "\n" + _quality_section(md)
+    structured = {"title": title, "mode": "deep", "model": model,
+                  "nchar": n, "nchunks": 1, "intervals": [], "cards": [],
+                  "is_narrative": False, "dtype": core["dtype"],
+                  "dtype_conf": "", "story_summary": "",
+                  "quote_check": {"verbatim": [], "near": [], "miss": []},
+                  "read_path": "fast", "report": md}
+    return md, structured
+
+
 def deepread_text(text: str, title: str = "未命名", mode: str = "deep",
                   model: str = MODEL, progress=None, critique: bool = False,
                   story: bool = True, dtype: str = ""):
@@ -1939,6 +2003,14 @@ def deepread_text(text: str, title: str = "未命名", mode: str = "deep",
         return deepread_sop7(text, title, model, progress, dtype=dtype)
     if mode not in MODES:
         raise ValueError(f"mode 必须是 {ALL_MODES}")
+    if (mode == "deep" and DEEPREAD_FAST_MAX > 0 and dtype != "novel"
+            and text_len(text) <= DEEPREAD_FAST_MAX
+            and not is_narrative(text)):
+        # 短文直蒸快速通道：全文单次通读，无分块丢失、无多层收敛漂移
+        progress("compose", 0, 1)
+        md, structured = deepread_deep_fast(text, title, model, dtype)
+        progress("compose", 1, 1)
+        return md, structured
     core = _prepare_core(text, title, model, mode, progress, story, dtype=dtype)
     body = compose_final(core, mode, model)
     md = _header(core, mode)
@@ -1998,7 +2070,7 @@ def deepread_compare(text: str, title: str, model: str = MODEL,
     summary = (core.get("story_summary") or "").strip()
     merged = (f"# DeepRead 模式对比 · {title}\n\n"
               f"> 模型 {model} · 全文 {core['nchar']} 字 · "
-              f"对比模式：{' / '.join(sel)} · "
+              f"对比模式：{' / '.join(MODE_LABELS.get(m, m) for m in sel)} · "
               f"{time.strftime('%Y-%m-%d %H:%M')}"
               + (" · 已附故事梗概" if summary else "") + "\n\n")
     if summary:
@@ -2388,7 +2460,7 @@ def _render_index(ents: list, tl: list, title: str) -> str:
     type_label = {"人物": "人物", "势力": "势力/阵营", "机构": "机构/组织",
                   "地点": "地点", "概念": "概念"}
     lines = ["# 《" + title + "》· 纪传 + 时间线索引", "",
-             f"> DeepRead notes 导出 · {len(ents)} 个实体 · {len(tl)} 条时间线事件", "",
+             f"> 精读方法：🗒️ 纪传+时间线（notes）｜DeepRead notes 导出 · {len(ents)} 个实体 · {len(tl)} 条时间线事件", "",
              "本目录结构：",
              "- `索引.md`（本文件）：实体总览，点击 `[[名称]]` 跳转卡片",
              "- `cards/`：每个实体的纪传卡片（Obsidian 双向链接）",
@@ -2877,7 +2949,7 @@ def deepread_sop7(text: str, title: str = "未命名", model: str = MODEL,
                                            segmap=segmap),
                     system=SOP7_SYSTEM, model=model, temperature=0.4)
         md = (f"# 《{title}》七天陪读包（文学版 · 零剧透）\n\n"
-              f"> 类型：{TYPE_LABELS.get(dtype, dtype)}｜"
+              f"> 精读方法：📅 七天陪读包（sop7）｜类型：{TYPE_LABELS.get(dtype, dtype)}｜"
               f"{core['nchar']} 字 / {len(core['chunks'])} 块 / {nseg} 段｜"
               f"模型 {model}\n\n"
               "**用法**：Day1 读导览入戏 → Day2-5 自己安静读原文，卡壳时看伴读包"
@@ -2913,7 +2985,7 @@ def deepread_sop7(text: str, title: str = "未命名", model: str = MODEL,
         f"### 第 {sid} 段降维拆解\n\n{d}" for sid, d in dives)
     vname = {"tool": "方法论/商业/工具版", "sci": "社科/历史/哲学版"}[variant]
     md = (f"# 《{title}》七天陪读包（{vname}）\n\n"
-          f"> 类型：{TYPE_LABELS.get(dtype, dtype)}｜"
+          f"> 精读方法：📅 七天陪读包（sop7）｜类型：{TYPE_LABELS.get(dtype, dtype)}｜"
           f"{core['nchar']} 字 / {len(core['chunks'])} 块 / {nseg} 段｜"
           f"模型 {model}\n\n"
           "**用法**：Day1 看地图定精读范围 → Day2-4 自己逐字读必精读段原文，"
@@ -3268,7 +3340,7 @@ def deepread_distill(text: str, title: str = "未命名", model: str = MODEL,
 
     # 4) 组装报告
     head = (f"# DeepRead 萃猫蒸馏 · {title}\n\n"
-            f"> 模型 {model} · 全文 {core['nchar']} 字 · "
+            f"> 精读方法：🧪 萃猫蒸馏（distill）｜模型 {model} · 全文 {core['nchar']} 字 · "
             f"蒸出 {len(skills_md)} 个技能 · {time.strftime('%Y-%m-%d %H:%M')}"
             + (f" · 技能包已落盘 {base}/技能包/" if skill_files else "")
             + "\n\n")
@@ -3563,7 +3635,7 @@ def deepread_persona(text: str, title: str = "未命名", model: str = MODEL,
             print(f"[persona] 评测结果落盘失败: {e}")
 
     md = (f"# DeepRead 人物精读 · {title}\n\n"
-          f"> 模型 {model} · 全文 {core['nchar']} 字 · 金句逐字命中 {n_hit}/"
+          f"> 精读方法：🎭 人物精读（persona）｜模型 {model} · 全文 {core['nchar']} 字 · 金句逐字命中 {n_hit}/"
           f"{len(quote_marks)} · {time.strftime('%Y-%m-%d %H:%M')}\n"
           f"> 蒸馏思想嫁接自 nuwa-skill（蒸馏人而非书）；与萃猫蒸馏（蒸书本方法）互补\n\n"
           + body
@@ -3717,8 +3789,8 @@ def deepread_book(text: str, title: str = "未命名", model: str = MODEL,
     except Exception as e:
         outline = f"（总编汇总生成失败：{e}）"
 
-    head = (f"# DeepRead book 报告 · {title}\n\n"
-            f"> 模型 {model} · 全文 {text_len(text)} 字 · 共 {len(parts)} 部 · "
+    head = (f"# DeepRead 整书精读报告 · {title}\n\n"
+            f"> 精读方法：📚 整书精读（book）｜模型 {model} · 全文 {text_len(text)} 字 · 共 {len(parts)} 部 · "
             f"{time.strftime('%Y-%m-%d %H:%M')} · 分部深读+总编汇总"
             + ("　⚠️ 已按 DEEPREAD_BOOK_MAX_PARTS 截断，仅处理前 %d 部" % len(parts)
                if truncated else "") + "\n\n")
