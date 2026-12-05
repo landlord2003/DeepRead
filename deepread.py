@@ -71,6 +71,9 @@ MODE_LABELS = {
 # 借鉴视频工具要点解析的准确性来源：全文在模型眼前，无跨块丢失、无多层改写漂移。
 # 设 0 可禁用（回退完整深读管线）。
 DEEPREAD_FAST_MAX = int(os.environ.get("DEEPREAD_FAST_MAX", "6000"))
+# deep 模式长文自动转整书精读阈值：> 此字数自动走 book 分部深读+总编汇总
+#（2026-12-05 模式精简：quick/book 卡并入 deep，用户不再自己选长度档）
+DEEPREAD_BOOK_AUTO = int(os.environ.get("DEEPREAD_BOOK_AUTO", "50000"))
 
 
 # ================================================================ 工具
@@ -802,7 +805,8 @@ def recommend_mode(text: str):
 TYPE_LABELS = {
     "novel": "小说/故事", "prose": "散文/随笔", "comment": "时评/评论",
     "history": "历史/人文", "academic": "学术/研究", "tech": "技术/教程",
-    "report": "报告/公文", "speech": "演讲/讲话", "general": "通用",
+    "report": "报告/公文", "speech": "演讲/讲话", "method": "方法论/实操",
+    "general": "通用",
 }
 CLASSIFY_MODEL = os.environ.get("DEEPREAD_CLASSIFY_MODEL", "qwen2.5:7b")
 
@@ -831,6 +835,11 @@ _TYPE_FEATURES = {
     "speech": ["女士们", "先生们", "朋友们", "各位", "同胞", "谢谢大家",
                "让我们一起", "站在这里", "此刻", "演讲", "致辞", "听众",
                "聚集", "开始之前", "今天我", "今天我们"],
+    # 方法论/实操类：SOP/步骤/清单/模板/提示词库。高精度词，避免与小说/评论混淆
+    "method": ["检查表", "清单", "模板", "提示词", "Prompt", "prompt",
+               "SOP", "方法论", "工作流", "实操", "话术", "禁忌", "易败",
+               "触发条件", "自诊", "自检", "陪读", "精读范围", "刻意练习",
+               "动作分解", "避坑"],
 }
 _TYPE_REGEX = {
     "novel": r"第[零一二三四五六七八九十百两0-9]{1,6}[章回节卷部篇]",
@@ -839,6 +848,8 @@ _TYPE_REGEX = {
     "history": r"(?:1[0-9]|20)[0-9]{0,2}年代|前[一二三]\d{2}年",
     # 演讲称呼语："女士们，先生们""朋友们，""同胞们""各位……"（带标点防误中正文引用）
     "speech": r"(?:女士们|先生们|同胞们|各位(?:朋友|同胞|来宾|同学|同事)|朋友们)[，。！？、]",
+    # 方法论结构标记：Day 1 / 第X步 / 步骤X / 第X天（带冒号或顿号防误中叙事文本）
+    "method": r"Day\s*[1-9]|第[一二三四五六七八九1-9]步|步骤[一二三四五六七八九1-9]|第[一二三四五六七1-9]天[：:，、【]",
 }
 
 
@@ -879,15 +890,17 @@ def classify_text(text: str, model: str = "", progress=None):
                            if k != "general")
     p = ("判断下面文字片段属于哪种文体类型，只输出括号里的英文代号，不要输出其他内容。\n"
          f"类型清单：{label_list}\n"
-         "判别要点：第一人称面向听众的演讲/致辞（含语音转写稿）选 speech——"
-         "即使演讲内容大篇幅讲历史，也应选 speech 而非 history；"
-         "history 是写给读者看的历史文章或史书。\n\n"
+        "判别要点：第一人称面向听众的演讲/致辞（含语音转写稿）选 speech——"
+        "即使演讲内容大篇幅讲历史，也应选 speech 而非 history；"
+        "history 是写给读者看的历史文章或史书；"
+        "给出步骤/天数/清单/模板/提示词（Prompt）库、教人怎么做的文章选 method；"
+        "对事件或作品发表观点评价的文章选 comment。\n\n"
          f"片段1：\n{parts[0]}\n\n片段2：\n{parts[1]}"
          f"\n\n片段3：\n{parts[2]}\n\n只输出一个代号：")
     try:
         progress("classify", 1, 1)
         raw = chat(p, model=model, num_ctx=4096, temperature=0.1)
-        m = re.search(r"(novel|prose|comment|history|academic|tech|report|speech|general)",
+        m = re.search(r"(novel|prose|comment|method|history|academic|tech|report|speech|general)",
                       raw.lower())
         if m:
             return m.group(1), 0.75, "llm"
@@ -920,6 +933,8 @@ _SIEVE = {
     "prose": (["我", "岁月", "时光", "记忆", "生命", "怀念", "意象", "故乡", "风"], 10),
     "comment": (["应该", "必须", "然而", "但是", "问题", "事实", "数据", "显然",
                  "本质", "根本", "关键"], 10),
+    "method": (["步骤", "清单", "模板", "提示词", "Prompt", "SOP", "禁忌",
+                "检查表", "Day"], 12),
     "history": (["公元", "世纪", "年间", "条约", "王朝", "皇帝", "战", "史", "统一",
                  "建立", "灭亡"], 10),
     "academic": (["假设", "数据", "结果", "表明", "显著", "方法", "样本", "结论",
@@ -1029,6 +1044,26 @@ TYPE_SPECS = {
 ## 原文金句（必须逐字照抄给定的「可用原句池」；数量 3-6 条）""",
     "task": "技术类深度精读：以可照做的步骤清单为核心，命令/配置原样保留不意译。",
 },
+"method": {
+    "out": """## 一句话总结
+## 方法定位
+（解决什么问题、适合谁用、前提条件是什么）
+## 方法框架全景
+（**完整还原**原文的方法结构：分几步/几天/几阶段，每步/每天的目标、任务与做法；
+ 结构与原文严格一致，不得增删或合并步骤；这是本报告的核心，篇幅给足）
+## 操作要点清单
+（汇总原文全部可执行要点、注意事项、禁忌，宁全勿漏；每条注明属于哪一步/哪一天）
+## 模板与提示词库
+（原文给出的全部模板/话术/提示词（Prompt）：逐条列出——名称/用途/核心内容。
+ 长模板可摘要要点但**不得遗漏任何一条**；原文有 N 条就列 N 条）
+## 常见坑与作者提醒
+（作者明确警告的失败情形与应对，没有则写"原文未提及"）
+## 原文金句（必须逐字照抄给定的「可用原句池」；数量 4-8 条）""",
+    "task": ("方法论/实操类深度精读：核心任务是**完整还原并提取方法本身**——"
+             "步骤/天数结构、操作清单、模板与提示词逐条收录，宁全勿漏。"
+             "这是给人照着用的工具型报告，不是对文章的评论分析——"
+             "严禁写成'立场/修辞/话术'式的评论文。"),
+},
 "report": {
     "out": """## 一句话总结
 ## 核心结论（≤3 条）
@@ -1082,6 +1117,10 @@ TYPE_PROFILES = {
     "tech": {"label": TYPE_LABELS["tech"],
              "stageb": "（本文为技术/教程：quotes 收录关键命令与配置行原文，points 按步骤顺序）",
              "spec": TYPE_SPECS["tech"]},
+    "method": {"label": TYPE_LABELS["method"],
+               "stageb": "（本文为方法论/实操类：points 按步骤/天/阶段顺序提取，"
+                         "quotes 收录模板与提示词的关键句原文，data 收录天数/条数/时限等结构数字）",
+               "spec": TYPE_SPECS["method"]},
     "report": {"label": TYPE_LABELS["report"],
                "stageb": "（本文为报告/公文：data 收录全部关键数字与指标，points 区分结论/措施/要求）",
                "spec": TYPE_SPECS["report"]},
@@ -1775,7 +1814,9 @@ def _header(core: dict, mode: str, extra: str = "") -> str:
         method = {"rules": "规则", "llm": "LLM", "manual": "手动",
                   "rules-fallback": "规则兜底"}.get(core.get("dtype_method", ""),
                                                     core.get("dtype_method", ""))
-        flags.append(f"类型：{TYPE_LABELS.get(dtype, dtype)}（{conf} · {method}）")
+        detail = " · ".join(x for x in (str(conf), method) if x)
+        flags.append("类型：" + TYPE_LABELS.get(dtype, dtype)
+                     + (f"（{detail}）" if detail else ""))
     if core.get("is_narrative"):
         flags.append("叙事文本 · 附故事梗概")
     if extra:
@@ -1953,7 +1994,8 @@ def deepread_deep_fast(text: str, title: str = "未命名", model: str = MODEL,
     quotes = harvest_quotes(text, 15)
     pool = ("\n".join(f"- “{q}”" for q in quotes)
             if quotes else "（程序侧未筛出候选原句，“原文金句”一节可省略）")
-    spec = FINAL_SPEC["deep"]
+    prof = TYPE_PROFILES.get(dtype) or {}
+    spec = prof.get("spec") or FINAL_SPEC["deep"]
     prompt = FAST_DEEP_PROMPT.format(title=title, nchar=n, task=spec["task"],
                                      out=spec["out"], pool=pool, text=text)
     md = chat(prompt, model=model)
@@ -2003,10 +2045,17 @@ def deepread_text(text: str, title: str = "未命名", mode: str = "deep",
         return deepread_sop7(text, title, model, progress, dtype=dtype)
     if mode not in MODES:
         raise ValueError(f"mode 必须是 {ALL_MODES}")
+    if mode == "deep" and text_len(text) > DEEPREAD_BOOK_AUTO:
+        # 长文自动转整书精读（分部深读+总编汇总），用户无需自己选长度档
+        return deepread_book(text, title, model, progress, critique=critique,
+                             story_min=STORY_MIN_CHARS, dtype=dtype)
     if (mode == "deep" and DEEPREAD_FAST_MAX > 0 and dtype != "novel"
             and text_len(text) <= DEEPREAD_FAST_MAX
             and not is_narrative(text)):
         # 短文直蒸快速通道：全文单次通读，无分块丢失、无多层收敛漂移
+        if not dtype:
+            progress("classify", 0, 1)
+            dtype, _conf, _m = classify_text(text)
         progress("compose", 0, 1)
         md, structured = deepread_deep_fast(text, title, model, dtype)
         progress("compose", 1, 1)
