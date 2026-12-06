@@ -45,8 +45,12 @@ bid = j["id"]
 
 while True:
     time.sleep(15)
-    st = json.loads(OPENER.open(
-        BASE + "/api/batch/status?id=" + bid, timeout=30).read().decode("utf-8"))
+    try:
+        st = json.loads(OPENER.open(
+            BASE + "/api/batch/status?id=" + bid, timeout=30).read().decode("utf-8"))
+    except Exception as e:          # 偶发 socket 10013/10054 不该中断整轮实测
+        print("POLL retry:", e, flush=True)
+        continue
     it = st["items"][0]
     print("POLL", round(time.time() - T0), "s", st["state"], it.get("stage"),
           it.get("sdone"), "/", it.get("stotal"), flush=True)

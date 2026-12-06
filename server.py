@@ -257,14 +257,26 @@ def _queue_worker():
 
 
 def _page_key(filename):
-    """分页图片按文件名里的数字后缀排序：无编号（封面）在最前。"""
-    nums = re.findall(r"\d+", os.path.basename(filename))
-    return (int(nums[-1]) if nums else -1, filename)
+    """分页图片按文件名**尾部**的页码排序：无编号（封面）在最前。
+
+    只认结尾页码，不能扫全文数字——标题自带的数字（如「每天重复6小时」的 6）
+    会让封面被误判成第 6 页，插到正文中间。
+    """
+    stem = os.path.splitext(os.path.basename(filename))[0]
+    # ① 带分隔符的尾部编号：文章名-1 / 文章名_01 / 文章名 3 / 文章名—2
+    m = re.search(r"[-_—–\s]+(\d{1,3})$", stem)
+    if not m:
+        # ② 无分隔符但结尾就是编号：文章名1
+        m = re.search(r"(?<!\d)(\d{1,3})$", stem)
+    return (int(m.group(1)) if m else -1, stem)
 
 
 def _merged_title(names):
-    """取多张分页图片文件名的公共前缀作标题。"""
-    stems = [os.path.splitext(os.path.basename(n))[0] for n in names]
+    """取多张分页图片文件名的公共前缀作标题（先剥掉尾部页码再求前缀）。"""
+    stems = []
+    for n in names:
+        stem = os.path.splitext(os.path.basename(n))[0]
+        stems.append(re.sub(r"[-_—–\s]*\d{1,3}$", "", stem) or stem)
     pre = os.path.commonprefix(stems).rstrip("-—_ ·：:") if len(stems) > 1 else stems[0]
     return pre or stems[0]
 

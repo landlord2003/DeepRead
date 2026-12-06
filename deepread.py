@@ -247,7 +247,7 @@ OCR_PAGE_PROMPT = """这是一页文档的图片。请先逐字转写页面上�
 1. 保持原有的段落与换行结构；
 2. 不要翻译、不要总结、不要解释、不要添加任何说明文字；
 3. 确实无法辨认的单个字用 □ 代替；
-4. 页眉、页脚、页码也照抄；
+4. 页眉、页脚、页码照抄；但图片角落的账号水印（形如 @用户名、公众号名、平台 logo）、二维码不属于正文，一律不要输出；
 5. 只输出转写内容本身；
 6. 仅当页面含有承载信息的图表——数据图、流程图、结构示意图、信息图（必须有数据、流程走向或结构关系）——才在转写内容之后另起一行输出：
 【图示内容】<用文字描述该图传达的信息：类型、流程走向、结构关系、关键数据对比，3~5 句>
@@ -280,6 +280,36 @@ def _tidy_cn_spaces(t: str) -> str:
                   r"(?=[\u4e00-\u9fff，。；：！？、）】])", "", t)
 
 
+_WM_LINE = re.compile(r"(?m)^[ \t]*(?:@|＠)[^\s@\n]{1,20}[ \t]*$\n?")
+_WM_TOKEN = re.compile(r"(?:@|＠)[^\s@\n]{1,20}")
+_OCR_SOFT_NL = re.compile(
+    r"(?<=[\u4e00-\u9fff，、；：])[ \t]*\n[ \t]*(?=[\u4e00-\u9fff“”‘’（【《])")
+
+
+def _unwrap_ocr_lines(t: str) -> str:
+    """OCR 的排版硬换行会把一句话切成两行（“先实\\n操”），中文之间的单个换行黏合。
+    但**行末是句末标点或引号/括号收尾的行**不黏合——那是段落边界或小标题，
+    黏了会让标题和正文串成一句（金句就会变成拼接怪）。"""
+    prev = None
+    while prev != t:
+        prev, t = t, _OCR_SOFT_NL.sub("", t)
+    return t
+
+
+def _strip_watermarks(t: str) -> str:
+    """剔除图片角落的账号水印（如 @龙虾量化）：独占一行的直接删；
+    同名 token 出现 ≥2 次的（多页重复出现＝水印）全文删。
+    否则水印会混进正文，模型还会拿它当金句/提示词编内容。"""
+    t = _WM_LINE.sub("", t)
+    hits: dict = {}
+    for m in _WM_TOKEN.finditer(t):
+        hits[m.group(0)] = hits.get(m.group(0), 0) + 1
+    for tok, n in hits.items():
+        if n >= 2:
+            t = t.replace(tok, "")
+    return re.sub(r"\n{3,}", "\n\n", t).strip()
+
+
 def ocr_pdf(path: str, progress=None) -> str:
     """图片型 PDF：逐页渲染 → qwen3-vl 转写。"""
     progress = progress or (lambda *a: None)
@@ -295,7 +325,7 @@ def ocr_pdf(path: str, progress=None) -> str:
                    num_ctx=4096, temperature=0.1)
         parts.append(f"<!-- 第{i + 1}页 -->\n{txt}")
         progress("ocr", i + 1, uselimit)
-    return _tidy_cn_spaces("\n\n".join(parts))
+    return _unwrap_ocr_lines(_strip_watermarks(_tidy_cn_spaces("\n\n".join(parts))))
 
 
 def ocr_image(path: str, progress=None) -> str:
@@ -306,7 +336,7 @@ def ocr_image(path: str, progress=None) -> str:
     txt = chat(OCR_PAGE_PROMPT, model=OCR_MODEL, images=[b64],
                num_ctx=4096, temperature=0.1)
     progress("ocr", 1, 1)
-    return _tidy_cn_spaces(txt)
+    return _unwrap_ocr_lines(_strip_watermarks(_tidy_cn_spaces(txt)))
 
 
 # ================================================================ llm
@@ -1307,7 +1337,11 @@ def verify_quote(quote: str, text: str, ntext: str) -> str:
 
 def harvest_quotes(text: str, n: int = 15) -> list:
     """程序侧候选金句：从原文挑"短、有修辞、有情绪"的句子做原句池（防止 LLM 交不出原句）。"""
-    sents = re.split(r"(?<=[。！？…])", text)
+    sents = []
+    # 逐行取句：换行已由 _unwrap_ocr_lines 消除段内断行，残留的换行都是
+    # 段落/小标题边界，跨行拼句会造出“标题+正文”的假金句。
+    for para in re.split(r"\n+", text):
+        sents.extend(re.split(r"(?<=[。！？…])", para))
     scored = []
     for s in sents:
         s = re.sub(r"\s+", " ", s).strip()
