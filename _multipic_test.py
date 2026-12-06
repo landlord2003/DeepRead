@@ -23,7 +23,8 @@ def add_field(k, v):
              % (BOUND, k, v)).encode("utf-8")
 
 
-add_field("mode", "deep")
+MODE = os.environ.get("DEEPREAD_TEST_MODE", "deep")
+add_field("mode", MODE)
 add_field("critique", "0")
 add_field("story", "1")
 add_field("merge", "1")
@@ -37,7 +38,7 @@ body += ("--%s--\r\n" % BOUND).encode("utf-8")
 req = urllib.request.Request(
     BASE + "/api/batch", data=body,
     headers={"Content-Type": "multipart/form-data; boundary=" + BOUND})
-j = json.loads(OPENER.open(req, timeout=900).read().decode("utf-8"))
+j = json.loads(OPENER.open(req, timeout=3600).read().decode("utf-8"))
 print("SUBMIT", json.dumps(j, ensure_ascii=False)[:400], flush=True)
 if j.get("error"):
     raise SystemExit(j["error"])
@@ -67,7 +68,10 @@ try:
     md = obj["md"] if isinstance(obj, dict) and "md" in obj else raw
 except json.JSONDecodeError:
     md = raw
-out = os.environ.get("DEEPREAD_TEST_OUT",
-                     "E:/Workbuddy/DeepRead/reports/耶鲁_去执行去构建_精读.md")
+default_out = ("E:/Workbuddy/DeepRead/reports/耶鲁_去执行去构建_精读.md" if MODE == "deep"
+               else "E:/Workbuddy/DeepRead/reports/想赚100万_六小时闭环_蒸馏.md")
+out = os.environ.get("DEEPREAD_TEST_OUT", default_out)
 open(out, "w", encoding="utf-8").write(md)
 print("SAVED", out, len(md), "chars", "elapsed", round(time.time() - T0), "s", flush=True)
+print("DISTILL_DIR", it.get("distill_dir"), "SKILL_FILES", it.get("skill_files"),
+      flush=True)
