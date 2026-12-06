@@ -249,9 +249,9 @@ OCR_PAGE_PROMPT = """这是一页文档的图片。请先逐字转写页面上�
 3. 确实无法辨认的单个字用 □ 代替；
 4. 页眉、页脚、页码也照抄；
 5. 只输出转写内容本身；
-6. 仅当页面确实含有图表/示意图/流程图/数据图/信息图时，在转写内容之后另起一行输出：
+6. 仅当页面含有承载信息的图表——数据图、流程图、结构示意图、信息图（必须有数据、流程走向或结构关系）——才在转写内容之后另起一行输出：
 【图示内容】<用文字描述该图传达的信息：类型、流程走向、结构关系、关键数据对比，3~5 句>
-7. 纯文字页（哪怕有装饰性分隔线或图标）严禁输出【图示内容】，严禁编造不存在的图。"""
+7. 封面题图、人物插画、场景画、装饰配图一律不算图表，即使画面有动作或寓意也严禁输出【图示内容】；纯文字页（哪怕有装饰性分隔线或小图标）同样严禁输出，严禁编造不存在的图。"""
 
 
 def _render_pdf_pages(path: str, limit: int):
@@ -274,6 +274,12 @@ def _render_pdf_pages(path: str, limit: int):
     return out, n, uselimit
 
 
+def _tidy_cn_spaces(t: str) -> str:
+    """两端对齐排版常被 OCR 成字间空格，模型成稿时也会复现；只清中文/中文标点之间的空格。"""
+    return re.sub(r"(?<=[\u4e00-\u9fff，。；：！？、）】])[ \t]+"
+                  r"(?=[\u4e00-\u9fff，。；：！？、）】])", "", t)
+
+
 def ocr_pdf(path: str, progress=None) -> str:
     """图片型 PDF：逐页渲染 → qwen3-vl 转写。"""
     progress = progress or (lambda *a: None)
@@ -289,7 +295,7 @@ def ocr_pdf(path: str, progress=None) -> str:
                    num_ctx=4096, temperature=0.1)
         parts.append(f"<!-- 第{i + 1}页 -->\n{txt}")
         progress("ocr", i + 1, uselimit)
-    return "\n\n".join(parts)
+    return _tidy_cn_spaces("\n\n".join(parts))
 
 
 def ocr_image(path: str, progress=None) -> str:
@@ -300,7 +306,7 @@ def ocr_image(path: str, progress=None) -> str:
     txt = chat(OCR_PAGE_PROMPT, model=OCR_MODEL, images=[b64],
                num_ctx=4096, temperature=0.1)
     progress("ocr", 1, 1)
-    return txt
+    return _tidy_cn_spaces(txt)
 
 
 # ================================================================ llm
@@ -1161,9 +1167,9 @@ TYPE_SPECS = {
 "speech": {
     "out": """## 一句话总结
 ## 演讲者与场合
-（谁在讲、在哪讲、对谁讲、为什么讲——只写原文明示的信息，未明说就写"原文未明说"，严禁推断编造人名/时间/职务）
+（谁在讲、在哪讲、对谁讲、为什么讲——只写原文明示的信息；若原文完全未提及，本节只写一行「原文未标明演讲者与场合」，不要连续输出多行「原文未明说」；严禁推断编造人名/时间/职务）
 ## 内容摘要
-（300-500 字连贯段落，按演讲的实际推进顺序完整概括全部主干：开场立意→历史叙事→现实判断→政策主张→行动号召→结尾升华。**必须写到演讲的结尾部分**，不得只写前半段）
+（300-500 字连贯段落，按演讲的实际推进顺序完整概括全部主干；只写原文确实有的环节，不要硬套「历史叙事/政策主张」等模板标签。**必须写到演讲的结尾部分**，不得只写前半段）
 ## 核心要点
 （10-16 条，编号列表，**按演讲推进顺序排列**、合并去重；每条是一个完整的论断句，包含演讲者提出的具体主张/计划/领域名。覆盖必须完整：从开场到结尾每个部分至少有对应条目）
 ## 事实主张核查
@@ -2512,10 +2518,10 @@ def deepread_deep_fast(text: str, title: str = "未命名", model: str = MODEL,
     return md, structured
 
 
-def deepread_text(text: str, title: str = "未命名", mode: str = "deep",
-                  model: str = MODEL, progress=None, critique: bool = False,
-                  story: bool = True, dtype: str = ""):
-    """单模式入口：返回 (markdown报告, 结构化dict)。dtype 可手动指定文本类型。"""
+def _deepread_text_impl(text: str, title: str = "未命名", mode: str = "deep",
+                        model: str = MODEL, progress=None, critique: bool = False,
+                        story: bool = True, dtype: str = ""):
+    """单模式入口内部实现：返回 (markdown报告, 结构化dict)。"""
     progress = progress or (lambda *a: None)
     if mode == "lineage":
         # 并联导出：不走 _prepare_core / compose_final（那正是编史实的源头）
@@ -2587,6 +2593,15 @@ def deepread_text(text: str, title: str = "未命名", mode: str = "deep",
                   "quote_check": core["quote_check"],
                   "report": md}
     return md, structured
+
+
+def deepread_text(text: str, title: str = "未命名", mode: str = "deep",
+                  model: str = MODEL, progress=None, critique: bool = False,
+                  story: bool = True, dtype: str = ""):
+    """单模式入口：清洗模型中文字间空格后再交付报告，结构化字段不动。"""
+    md, st = _deepread_text_impl(text, title, mode, model, progress,
+                                 critique, story, dtype)
+    return _tidy_cn_spaces(md), st
 
 
 def deepread_compare(text: str, title: str, model: str = MODEL,

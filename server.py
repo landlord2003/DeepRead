@@ -5,7 +5,8 @@ GET  /                  → 界面
 POST /api/read          → {mode,title,text,critique} 提交精读任务 → {id}
 POST /api/compare       → {title,text} 四模式对比任务 → {id}
 POST /api/upload        → multipart 上传；带 parse_only=1 只解析不启动
-POST /api/batch         → multipart 多文件批量入队（单 worker 串行，避免 Ollama 争抢）
+POST /api/batch         → multipart 多文件批量入队（单 worker 串行，避免 Ollama 争抢）；
+                          merge=1 + 全图片 → 按文件名顺序 OCR 合并成一篇精读
 GET  /api/batch/status?id= → {state,done,total,items[]}
 POST /api/recommend     → {text} 模式推荐 → {mode,reason}
 GET  /api/status?id=    → {state, stage, done, total}
@@ -253,6 +254,19 @@ def _queue_worker():
                                     if x["state"] in ("done", "error"))
                 if batch["done"] >= len(batch["items"]):
                     batch["state"] = "done"
+
+
+def _page_key(filename):
+    """分页图片按文件名里的数字后缀排序：无编号（封面）在最前。"""
+    nums = re.findall(r"\d+", os.path.basename(filename))
+    return (int(nums[-1]) if nums else -1, filename)
+
+
+def _merged_title(names):
+    """取多张分页图片文件名的公共前缀作标题。"""
+    stems = [os.path.splitext(os.path.basename(n))[0] for n in names]
+    pre = os.path.commonprefix(stems).rstrip("-—_ ·：:") if len(stems) > 1 else stems[0]
+    return pre or stems[0]
 
 
 def _mk_progress(rec):
@@ -548,6 +562,41 @@ class Handler(BaseHTTPRequestHandler):
         critique = fields.get("critique") == "1"
         story = fields.get("story", "1") != "0"
         dtype = fields.get("dtype") or ""
+        # 多张图片＝同一文档分页：按文件名顺序 OCR 后合并为一篇精读
+        if (fields.get("merge") == "1" and len(files) > 1
+                and all(os.path.splitext(fn)[1].lower() in deepread.OCR_EXTS
+                        for fn, _ in files)):
+            parts = []
+            for fn, blob in sorted(files, key=lambda x: _page_key(x[0])):
+                ext = os.path.splitext(fn)[1].lower()
+                tmp = os.path.join(REPORTS,
+                                   f"_upload_{int(time.time()*1000)}_{len(parts)}{ext}")
+                open(tmp, "wb").write(blob)
+                try:
+                    parts.append(deepread.read_any(tmp))
+                finally:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+            text = "\n\n".join(parts)
+            if deepread.text_len(text) < 50:
+                self._json({"error": "多图 OCR 后文本太短"}, 400)
+                return
+            names = [os.path.basename(fn) for fn, _ in files]
+            items = [{"name": " + ".join(names), "title": _merged_title(names),
+                      "mode": mode, "critique": critique, "story": story,
+                      "dtype": dtype, "state": "queued", "text": text,
+                      "stage": "wait", "sdone": 0, "stotal": 0,
+                      "nbytes": sum(len(b) for _, b in files)}]
+            bid = "b" + f"{int(time.time()*1000):x}"[-8:]
+            BATCHES[bid] = {"state": "running", "done": 0, "total": 1,
+                            "items": items, "t": time.time()}
+            with QUEUE_LOCK:
+                QUEUE.append((bid, 0))
+            _ensure_worker()
+            self._json({"id": bid, "total": 1,
+                        "items": [{"name": items[0]["name"], "state": "queued"}],
+                        "merged": True, "nchar": deepread.text_len(text)})
+            return
         bid = "b" + f"{int(time.time()*1000):x}"[-8:]
         items = []
         for idx, (filename, blob) in enumerate(files):
