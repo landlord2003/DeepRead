@@ -203,6 +203,40 @@ def _run_compare(jid, text, title, mode=None, critique=False, story=True,
             job.update(state="error", error=str(e)[:300])
 
 
+def _run_translate(jid, path, title, model=""):
+    """整书翻译：复用 deepread_translate 模块，产物为目录（中文 EPUB + 双语 MD + 左右对照 HTML）。"""
+    import deepread_translate as tr
+    job = JOBS[jid]
+    progress = _make_progress(job)
+    try:
+        r = tr.translate_book(path, title, model or tr.TRANSLATE_MODEL,
+                              progress=progress)
+        with JOB_LOCK:
+            _close_steps(job)
+            job.update(state="done", md="", file="", translate=r,
+                       nchar=r.get("chars", 0), nchunks=r.get("blocks", 0))
+    except Exception as e:  # noqa: BLE001
+        with JOB_LOCK:
+            _close_steps(job)
+            job.update(state="error", error=str(e)[:300])
+    finally:
+        try:
+            os.remove(path)   # 临时上传文件
+        except OSError:
+            pass
+
+
+def _submit_translate(path, title, model=""):
+    jid = f"t{int(time.time()*1000):x}"[-10:]
+    with JOB_LOCK:
+        JOBS[jid] = {"state": "running", "stage": "translate", "done": 0,
+                     "total": 0, "title": title, "mode": "translate",
+                     "t": time.time()}
+    threading.Thread(target=_run_translate,
+                     args=(jid, path, title, model), daemon=True).start()
+    return jid
+
+
 def _submit(fn, text, title, mode="deep", critique=False, story=True,
             dtype="", modes=None, orig=None):
     jid = f"{int(time.time()*1000):x}"[-10:]
@@ -401,6 +435,8 @@ class Handler(BaseHTTPRequestHandler):
             elif job.get("state") == "done":
                 out = {"md": job["md"], "title": job["title"],
                        "mode": job["mode"], "file": job.get("file")}
+                if job.get("translate"):        # 整书翻译产物
+                    out["translate"] = job["translate"]
                 if job.get("reports"):          # 对比任务
                     out["reports"] = job["reports"]
                     out["summary"] = job.get("summary") or ""
@@ -555,6 +591,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"mode": mode, "reason": reason})
         elif self.path == "/api/upload":
             self._route_upload(raw)
+        elif self.path == "/api/translate":
+            self._route_translate(raw)
         elif self.path == "/api/batch":
             self._route_batch(raw)
         elif self.path == "/api/delete":
@@ -636,6 +674,28 @@ class Handler(BaseHTTPRequestHandler):
                       fields.get("dtype") or "",
                       orig=(os.path.basename(filename), blob))
         self._json({"id": jid, "nchar": deepread.text_len(text)})
+
+    def _route_translate(self, raw):
+        """整书翻译：上传 EPUB/TXT/MD → 后台翻译 → 中文 EPUB + 双语 MD。"""
+        fields, files = self._read_parts(raw)
+        if fields is None:
+            return
+        if not files:
+            self._json({"error": "没有文件字段"}, 400)
+            return
+        filename, blob = files[0]
+        ext = os.path.splitext(filename)[1].lower()
+        if ext not in (".epub", ".txt", ".md"):
+            self._json({"error": "整书翻译只支持 epub / txt / md"}, 400)
+            return
+        if len(blob) > 80 * 1024 * 1024:
+            self._json({"error": "文件超过 80MB"}, 400)
+            return
+        tmp = os.path.join(REPORTS, f"_tr_{int(time.time()*1000)}{ext}")
+        open(tmp, "wb").write(blob)
+        title = fields.get("title") or os.path.basename(filename)
+        jid = _submit_translate(tmp, title, fields.get("model") or "")
+        self._json({"id": jid, "title": title})
 
     def _route_batch(self, raw):
         fields, files = self._read_parts(raw)

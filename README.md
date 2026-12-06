@@ -13,6 +13,8 @@
 | 🧪 distill 萃猫蒸馏 | 全书骨架 → 逐块候选素材萃取（带原文逐字摘录）→ 场景聚类 → 产出可导入的 SKILL.md 技能包（含 怎么用.md 导入指南） |
 | 🗒️ notes 纪传+时间线 | 纯叙事/历史书的读书笔记：导出 Obsidian 纪传卡片（`[[双向链接]]`）+ mermaid 时间线，落盘 `reports/notes_*/`（复用 history/novel 文体已抽出的实体与关系） |
 | 📅 sop7 七天陪读包 | 7 天深度阅读 SOP 一次性成包：Day1 建图+二八精读清单 → 必精读段降维拆解 → 批判排雷/学派辩论+现实映射 → 费曼面试+一页纸归档。按文体自动选打法（方法论/商业/工具、社科/历史/哲学、文学/小说/传记三套 prompt）；小说版全程零剧透（导览只用开篇、伴读包只用已出场人物事实，书友对谈与纪念卡标注"读完再看"） |
+| 🌐 translate 整书翻译 | 上传 EPUB/TXT/MD → 按 spine 逐章翻译 → 输出**中文 EPUB + 双语对照 MD + 左右对照 HTML**。HTML 左原文右译文、按翻译块对齐，可切「逐段配对」校对、可直接打印成 PDF。拆字脏数据清洗（z-library `Do y o u`→`Do you`）、术语表全书统一、按段落边界分块（不在单词中间断）、逐块缓存断点续跑。默认 qwen3.5-heretic:9b（`DEEPREAD_TRANSLATE_MODEL` 可改） |
+| 🌐 PDF 难档翻译（CLI 模块） | `deepread_translate_pdf.py` 处理带图/多栏 PDF：**保留原页插图与版式**，pdfium 文本层按行取坐标 → 像素投影识别分栏 → tesseract 差分 OCR 找图内文字 → 中文按原坐标擦除重写 → 输出**中文 PDF + 双语 MD**。术语表统一、逐段缓存断点续跑。适合政府报告/白皮书/带徽标机构页；纯文字 EPUB 仍走上面的 translate 模式 |
 
 - **⚖️ 模式对比**：任选 2-6 种模式并行成稿（公共深读只跑一次，省算力）
 - **类型自适应**：自动识别 小说/散文/时评/历史/学术/技术/报告/演讲/方法论实操/长论说文 十类文体，按类型切换萃取侧重与成稿结构。方法论/实操类（SOP/清单/模板/提示词库）专属结构：方法框架全景+操作清单+**模板与提示词库逐条收录（宁全勿漏）**；长论说文（≥1.2万字且≥5章节）走**分章精读子管线**（见下），逐章覆盖由程序保证，附章节覆盖自检与内部术语清洗
@@ -72,13 +74,21 @@ python deepread.py 书籍.txt --mode distill           # 萃猫蒸馏
 python deepread.py 书籍.txt --mode book              # 整书精读
 python deepread.py 史书.txt --mode notes             # 纪传卡片+时间线（落盘 reports/notes_*/）
 python deepread.py 书籍.txt --mode sop7              # 七天陪读包（Day1-7 全流程，按文体选打法）
+python deepread.py 原版书.epub --mode translate      # 整书翻译 → 中文 EPUB + 双语 MD + 左右对照 HTML
+python deepread.py 书.epub --mode translate --glossary terms.json  # 自定义术语表
 python deepread.py 文本.txt --type speech            # 手动指定文体类型
+
+# PDF 难档翻译（保图 + 图内文字重绘，独立模块）
+venv\Scripts\python.exe deepread_translate_pdf.py "报告.pdf" --title "中文书名"
+venv\Scripts\python.exe deepread_translate_pdf.py "报告.pdf" --pages 1-5   # 先试几页
 ```
 
 ## 产物结构
 
 - `reports/*.md` — 各次精读报告（历史栏可查看 / 删除 / 打开所在文件夹）
 - `reports/_source/` — 与报告同名的原文留档：`.source.txt` 为精读实际读入全文，另一份为原始上传文件（用于历史卡 📖 / 📄 对照）
+- `reports/translate_时间_书名/` — 整书翻译产物：`双语对照.md` + `<书名>_中文.epub` + `对照排版.html`（左右分栏，浏览器直接打开）
+- `data/translate_cache/` — 翻译逐块缓存（按模型+术语表+章节+块号哈希，中断可续跑）
 - `reports/notes_时间_书名/` — 纪传+时间线产物：`索引.md` + `cards/<实体>.md`（Obsidian 双向链接）+ `时间线.md`（mermaid）
 - `reports/distill_时间_书名/` — 蒸馏产物：
   - `骨架.md` — 全书骨架（主旨/结构/核心主张/关键概念/盲点边界）

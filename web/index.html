@@ -150,6 +150,7 @@
         <div class="mode" data-m="distill"><div class="t">🧪 萃猫蒸馏</div><div class="d">全书骨架 → 场景聚类 → 产出 N 个可导入的 SKILL.md 技能包，适合方法/经验类书籍</div></div>
         <div class="mode" data-m="persona"><div class="t">🎭 人物精读</div><div class="d">蒸馏人而非书（nuwa 思想）：访谈/传记 → 认知操作系统卡 + 三重验证 + darwin 出题评测</div></div>
         <div class="mode" data-m="sop7"><div class="t">📅 七天陪读包</div><div class="d">7 天深度阅读 SOP：建图+二八清单 → 精读段拆解 → 批判排雷/学派辩论 → 费曼面试+归档，按书型自动选打法</div></div>
+        <div class="mode" data-m="translate"><div class="t">🌐 整书翻译</div><div class="d">上传 EPUB/TXT/MD → 本机 Ollama 逐章翻译 → 中文 EPUB + 双语对照 MD。术语表统一、断点续跑</div></div>
       </div>
       <button type="button" class="more-toggle" id="more-toggle" aria-expanded="false">▾ 更多模式：🗺️ 知识地图 · 🎓 大白话讲解 · 🗒️ 纪传时间线</button>
       <div class="modes more" id="more-modes" hidden>
@@ -328,6 +329,24 @@ function renderQueue(j){
 }
 
 async function upload(f){
+  /* 整书翻译：直接上传原文件给翻译路由（保留 EPUB 章节结构），不走文本解析 */
+  if(MODE==="translate"){
+    if(!/\.(epub|txt|md)$/i.test(f.name)){alert("整书翻译只支持 epub / txt / md");return}
+    const fd=new FormData();
+    fd.append("file",f,f.name);
+    fd.append("title",document.getElementById("title").value.trim()||f.name);
+    setBusy(true,"上传 "+f.name+" …");
+    try{
+      const r=await fetch("/api/translate",{method:"POST",body:fd});
+      const j=await r.json();
+      if(j.error){fail(j.error);return}
+      document.getElementById("report").innerHTML=
+        '<div class="empty">🌐 整书翻译已启动：<b>'+esc(j.title)+'</b><br>'
+        +'逐章翻译中，产物为「中文 EPUB + 双语对照 MD」</div>';
+      poll(j.id);
+    }catch(e){fail(e.message)}
+    return;
+  }
   const fd=new FormData();
   fd.append("parse_only","1");
   fd.append("file",f,f.name);
@@ -447,6 +466,20 @@ function poll(id){
 async function load(id){
   const j=await (await fetch("/api/report?id="+id)).json();
   if(j.error)return;
+  if(j.translate){
+    const t=j.translate;
+    document.getElementById("report").innerHTML=
+      '<div class="storybox"><div class="sb-h">🌐 整书翻译完成 · '+esc(j.title)+'</div>'
+      +'<div style="padding:12px 16px;line-height:2">'
+      +'📖 章节 <b>'+t.chapters+'</b> · 分块 <b>'+t.blocks+'</b> · 原文 <b>'+t.chars+'</b> 字<br>'
+      +'⏱ 用时 '+fmtDur(t.seconds)+'<br><br>'
+      +'<b>中文 EPUB：</b>'+esc(t.epub)+'<br>'
+      +'<b>双语对照 MD：</b>'+esc(t.md)+'<br>'
+      +(t.html?'<b>左右对照 HTML：</b>'+esc(t.html)+'<br>':'')
+      +'<br><span style="color:var(--muted)">三份文件在 DeepRead/reports/translate_* 目录下；HTML 可直接浏览器打开，左原文右译文</span>'
+      +'</div></div>';
+    return;
+  }
   CURMD=j.md; CURFILE=j.file||"";
   document.getElementById("report").innerHTML=render(j.md);
   document.getElementById("actions").style.display="flex";

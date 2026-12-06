@@ -57,7 +57,7 @@ _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 MODES = ("quick", "deep", "map", "feynman", "distill")   # 模式对比可自选的基础模式
 ALL_MODES = MODES + ("book", "notes", "persona", "lineage",
-                     "sop7")  # sop7=7天深度阅读陪读包（2026-12-05）
+                     "sop7", "translate")  # sop7=7天陪读包; translate=整书翻译（2026-12-06）
 COMPARE_MODES = MODES + ("book",)     # 对比面板允许的组合（排除单报告模式）
 
 # 报告头部标注用的精读方法中文名（2026-12-05 老吴要求：报告须注明精读方法）
@@ -66,6 +66,7 @@ MODE_LABELS = {
     "feynman": "🎓 大白话讲解", "distill": "🧪 萃猫蒸馏", "book": "📚 整书精读",
     "notes": "🗒️ 纪传+时间线", "persona": "🎭 人物精读",
     "lineage": "🧬 思想谱系", "sop7": "📅 七天陪读包",
+    "translate": "🌐 整书翻译",
 }
 # deep 模式短文直蒸阈值：≤ 此字数（且非叙事）跳过分块管线，全文单次通读成稿。
 # 借鉴视频工具要点解析的准确性来源：全文在模型眼前，无跨块丢失、无多层改写漂移。
@@ -4418,6 +4419,24 @@ def deepread_book(text: str, title: str = "未命名", model: str = MODEL,
 
 def main():
     global STORY_MIN_CHARS
+    # 整书翻译：走独立模块（需文件路径以保留 EPUB 章节结构），不进深读管线
+    if "translate" in sys.argv:
+        import deepread_translate as _tr
+        tap = argparse.ArgumentParser(description="DeepRead 整书翻译")
+        tap.add_argument("input", help="EPUB / TXT / MD 文件路径")
+        tap.add_argument("--mode", default="translate", choices=["translate"])
+        tap.add_argument("--title", default="")
+        tap.add_argument("--model", default=_tr.TRANSLATE_MODEL)
+        tap.add_argument("--out", default=None, help="输出目录（默认 reports/translate_*/）")
+        tap.add_argument("--glossary", default=None, help="术语表 JSON 文件")
+        ta = tap.parse_args()
+        gl = None
+        if ta.glossary:
+            gl = json.loads(open(ta.glossary, encoding="utf-8").read())
+        _tr.translate_book(ta.input, ta.title, ta.model, gl, out_dir=ta.out,
+                           progress=lambda s, d, t: print(f"[{s}] {d}/{t}", flush=True))
+        return
+
     ap = argparse.ArgumentParser(description="DeepRead 长文精读")
     ap.add_argument("input", help="文件路径(txt/md/pdf/docx/图片)，或 - 代表 stdin")
     ap.add_argument("--mode", default="deep", choices=ALL_MODES)
