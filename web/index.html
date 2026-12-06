@@ -454,12 +454,12 @@ async function load(id){
 }
 
 /* ---------- 原文对照 ---------- */
-const sourceNameOf=f=>f&&f.endsWith(".md")?f.slice(0,-3)+".source.txt":"";
 function syncSourceButtons(){
-  const src=sourceNameOf(CURFILE);
   const hint=(HISTITEMS.find(i=>i.file===CURFILE)||{});
   const sBtn=document.getElementById("act-source"), oBtn=document.getElementById("act-orig");
   if(!sBtn||!oBtn)return;
+  // 必须以后端实际留档为准：旧报告没有 .source.txt，不能只凭报告名推断
+  const src=hint.source||"";
   sBtn.style.display=src?"inline-block":"none";
   sBtn.dataset.src=src;
   const orig=hint.orig||"";
@@ -470,7 +470,10 @@ async function viewCurrentSource(){
   const name=document.getElementById("act-source").dataset.src;
   if(!name)return;
   const j=await(await fetch("/api/source?name="+encodeURIComponent(name))).json();
-  if(j.error){alert(j.error);return}
+  if(j.error){
+    alert("原文留档已不存在（旧报告无留档或已被清理），请重新精读一次。");
+    loadHist(); return;
+  }
   if(j.kind!=="text"){window.open("/api/source?name="+encodeURIComponent(name),"_blank");return}
   const box=document.getElementById("report");
   box.innerHTML='<div class="storybox"><div class="sb-h">📖 原文对照 · '+esc(name)
@@ -669,7 +672,10 @@ async function histSource(f){
   if(!it.source){alert("该报告没有留存原文（旧报告无此功能）");return}
   CURFILE=f;
   const j=await(await fetch("/api/source?name="+encodeURIComponent(it.source))).json();
-  if(j.error){alert(j.error);return}
+  if(j.error){
+    alert("原文留档已不存在（旧报告无留档或已被清理），请重新精读一次。");
+    loadHist(); return;
+  }
   const box=document.getElementById("report");
   box.innerHTML='<div class="storybox"><div class="sb-h">📖 原文对照 · '+esc(f)
     +'（点「👁 查看」返回精读报告）</div>'
