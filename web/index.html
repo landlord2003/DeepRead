@@ -216,6 +216,8 @@
     <div id="actions" style="display:none">
       <button onclick="downloadMd()">下载 Markdown</button>
       <button onclick="copyMd()">复制全文</button>
+      <button id="act-source" onclick="viewCurrentSource()" style="display:none">📖 对照原文</button>
+      <button id="act-orig" onclick="openCurrentOrig()" style="display:none">📄 打开原文件</button>
     </div>
     </div>
     <div id="page-hist">
@@ -234,7 +236,7 @@
   </div>
 </main>
 <script>
-let MODE="deep", CURMD="", TIMER=null;
+let MODE="deep", CURMD="", CURFILE="", TIMER=null;
 /* 简版输出开关：deep 模式 + 勾选 → 实际走 quick（一句话总结+要点，最快） */
 const effMode=()=>(MODE==="deep"&&document.getElementById("quickmode")
   &&document.getElementById("quickmode").checked)?"quick":MODE;
@@ -445,9 +447,41 @@ function poll(id){
 async function load(id){
   const j=await (await fetch("/api/report?id="+id)).json();
   if(j.error)return;
-  CURMD=j.md;
+  CURMD=j.md; CURFILE=j.file||"";
   document.getElementById("report").innerHTML=render(j.md);
   document.getElementById("actions").style.display="flex";
+  syncSourceButtons();
+}
+
+/* ---------- 原文对照 ---------- */
+const sourceNameOf=f=>f&&f.endsWith(".md")?f.slice(0,-3)+".source.txt":"";
+function syncSourceButtons(){
+  const src=sourceNameOf(CURFILE);
+  const hint=(HISTITEMS.find(i=>i.file===CURFILE)||{});
+  const sBtn=document.getElementById("act-source"), oBtn=document.getElementById("act-orig");
+  if(!sBtn||!oBtn)return;
+  sBtn.style.display=src?"inline-block":"none";
+  sBtn.dataset.src=src;
+  const orig=hint.orig||"";
+  oBtn.style.display=orig?"inline-block":"none";
+  oBtn.dataset.orig=orig;
+}
+async function viewCurrentSource(){
+  const name=document.getElementById("act-source").dataset.src;
+  if(!name)return;
+  const j=await(await fetch("/api/source?name="+encodeURIComponent(name))).json();
+  if(j.error){alert(j.error);return}
+  if(j.kind!=="text"){window.open("/api/source?name="+encodeURIComponent(name),"_blank");return}
+  const box=document.getElementById("report");
+  box.innerHTML='<div class="storybox"><div class="sb-h">📖 原文对照 · '+esc(name)
+    +'（精读实际读入的全文'+(CURFILE?'，对应报告 '+esc(CURFILE):'')+'）</div>'
+    +'<pre style="white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.7;margin:0">'
+    +esc(j.text)+'</pre></div>';
+  box.scrollTop=0;
+}
+function openCurrentOrig(){
+  const name=document.getElementById("act-orig").dataset.orig;
+  if(name)window.open("/api/source?name="+encodeURIComponent(name),"_blank");
 }
 
 /* ---------- 模式对比（自选模式） ---------- */
@@ -492,7 +526,7 @@ function pollCompare(id,modes){
 async function loadCompare(id){
   const j=await (await fetch("/api/report?id="+id)).json();
   if(j.error)return;
-  CURMD=j.md;
+  CURMD=j.md; CURFILE=j.file||"";
   const names={quick:"⚡ 快速要点",deep:"🔍 深度精读",map:"🗺️ 知识地图",
     feynman:"🎓 大白话讲解",distill:"🧪 萃猫蒸馏",book:"📚 整书精读",persona:"🎭 人物精读",sop7:"📅 七天陪读包"};
   const keys=Object.keys(j.reports||{}).filter(m=>names[m]);
@@ -503,6 +537,7 @@ async function loadCompare(id){
     +'<div class="cmp">'+keys.map(m=>
       "<div><h2>"+names[m]+"</h2>"+render((j.reports||{})[m]||"")+"</div>").join("")+"</div>";
   document.getElementById("actions").style.display="flex";
+  syncSourceButtons();
   document.getElementById("report").scrollTop=0;
 }
 
@@ -510,7 +545,7 @@ async function loadCompare(id){
 document.getElementById("reset").onclick=()=>{
   if(!confirm("清空当前输入、进度与报告视图？（已保存的报告不受影响）"))return;
   clearInterval(TIMER);TIMER=null;clearInterval(BATCHTIMER);BATCHTIMER=null;
-  CURMD="";CURBATCH=null;
+  CURMD="";CURFILE="";CURBATCH=null;
   document.getElementById("text").value="";
   document.getElementById("title").value="";
   document.getElementById("cmp-panel").style.display="none";
@@ -524,6 +559,7 @@ document.getElementById("reset").onclick=()=>{
   document.getElementById("report").innerHTML=
     '<div class="empty">左侧粘贴文本或拖入文件 → 选模式 → 开始精读<br>报告将在这里渲染</div>';
   document.getElementById("actions").style.display="none";
+  syncSourceButtons();
   document.getElementById("stepsbox").style.display="none";
   document.getElementById("stageinfo").style.display="none";
 };
@@ -541,9 +577,10 @@ function showTab(t){
 async function loadReportFile(fn){
   const j=await (await fetch("/api/file?name="+encodeURIComponent(fn))).json();
   if(j.error){alert(j.error);return}
-  CURMD=j.md;
+  CURMD=j.md; CURFILE=fn;
   document.getElementById("report").innerHTML=render(j.md);
   document.getElementById("actions").style.display="flex";
+  syncSourceButtons();
   document.getElementById("report").scrollTop=0;
   showTab("report");
 }
@@ -586,6 +623,7 @@ async function loadHist(){
   HISTITEMS=items;HISTSEL.clear();
   document.getElementById("hist-count").textContent=items.length?(" "+items.length):"";
   drawHist();
+  syncSourceButtons();   // 任务完成时 load() 早于 loadHist()，这里补一次原文件按钮同步
 }
 function drawHist(){
   const kw=(document.getElementById("hsearch").value||"").trim().toLowerCase();
@@ -602,6 +640,8 @@ function drawHist(){
         return `<div class="hcard ${HISTSEL.has(i.file)?"sel":""}" data-f="${f}" onclick="histView('${f}','${t}')">
           <div class="hc-top">${chip}<span class="nm" title="${f}">${esc(p.title)}</span>
             <span class="hc-act" onclick="event.stopPropagation()">
+              ${i.source?'<span title="对照原文" onclick="histSource(\''+f+'\')">📖</span>':''}
+              ${i.orig?'<span title="打开原文件" onclick="histOrig(\''+f+'\')">📄</span>':''}
               <span title="查看" onclick="histView('${f}','${t}')">👁</span>
               <span title="打开所在文件夹" onclick="openFolder('${f}')">📂</span>
             </span></div>
@@ -623,6 +663,25 @@ function histSelectAll(on){
 function histView(f,t){
   if(t==="dir"){openFolder(f);return}
   loadReportFile(f);
+}
+async function histSource(f){
+  const it=HISTITEMS.find(i=>i.file===f)||{};
+  if(!it.source){alert("该报告没有留存原文（旧报告无此功能）");return}
+  CURFILE=f;
+  const j=await(await fetch("/api/source?name="+encodeURIComponent(it.source))).json();
+  if(j.error){alert(j.error);return}
+  const box=document.getElementById("report");
+  box.innerHTML='<div class="storybox"><div class="sb-h">📖 原文对照 · '+esc(f)
+    +'（点「👁 查看」返回精读报告）</div>'
+    +'<pre style="white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.7;margin:0">'
+    +esc(j.text)+'</pre></div>';
+  box.scrollTop=0;
+  document.getElementById("actions").style.display="flex";
+  syncSourceButtons(); showTab("report");
+}
+function histOrig(f){
+  const it=HISTITEMS.find(i=>i.file===f)||{};
+  if(it.orig)window.open("/api/source?name="+encodeURIComponent(it.orig),"_blank");
 }
 async function histDelete(){
   if(!HISTSEL.size)return;
@@ -687,7 +746,12 @@ function render(md){
     p.textContent="● "+j.model;p.classList.add("ok");
   }catch(e){document.getElementById("model-pill").textContent="● 服务未连接"}
   loadHist();
-  if(location.hash==="#hist")showTab("hist");
+  let hash="";
+  try{hash=decodeURIComponent(location.hash.slice(1))}catch(e){hash=location.hash.slice(1)}
+  if(hash==="hist")showTab("hist");
+  else if(hash.startsWith("report=")&&hash.length>7)loadReportFile(hash.slice(7));
+  else if(hash.startsWith("source=")&&hash.length>7)
+    loadReportFile(hash.slice(7)).then(()=>viewCurrentSource());
 })();
 </script>
 </body>

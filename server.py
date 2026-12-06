@@ -19,6 +19,7 @@ GET  /api/health        → {ok, model, modes, version}
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import urllib.parse
@@ -30,9 +31,11 @@ import deepread
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
 REPORTS = os.path.join(ROOT, "reports")
+SOURCE_DIR = os.path.join(REPORTS, "_source")   # 原文留档：精读所用全文 + 原始上传文件
 PORT = int(os.environ.get("DEEPREAD_PORT", "8790"))
 VERSION = "0.6"
 os.makedirs(REPORTS, exist_ok=True)
+os.makedirs(SOURCE_DIR, exist_ok=True)
 
 JOBS = {}          # id -> {state, stage, done, total, md, ...}
 JOB_LOCK = threading.Lock()
@@ -48,7 +51,13 @@ MAX_ITEM_CHARS = int(os.environ.get("DEEPREAD_MAX_ITEM_CHARS", "3000000"))
 ALLOWED_EXT = (".txt", ".md", ".markdown", ".pdf", ".docx", ".epub") + deepread.OCR_EXTS
 
 
-def _save_report(md: str, title: str, tag: str) -> str:
+def _save_report(md: str, title: str, tag: str, text: str = None,
+                 orig: tuple = None) -> str:
+    """保存报告，同时把精读所用原文与原始上传文件留档到 _source/。
+
+    text: 精读实际读入的全文（图片为 OCR 后文本），与报告同名 .source.txt
+    orig: (原文件名, bytes) 原始上传文件，与报告同名同扩展名；便于对照原书/原图
+    """
     base = (f"{time.strftime('%Y%m%d_%H%M%S')}_"
             f"{re.sub(r'[^\w\u4e00-\u9fff-]', '_', title)[:20]}_{tag}")
     fname = base + ".md"
@@ -56,6 +65,23 @@ def _save_report(md: str, title: str, tag: str) -> str:
     while os.path.exists(os.path.join(REPORTS, fname)):     # 同秒重名保护
         n += 1
         fname = f"{base}_{n}.md"
+    stem = fname[:-3]                                       # 报告名去掉 .md
+    if text is not None:
+        try:
+            with open(os.path.join(SOURCE_DIR, stem + ".source.txt"), "w",
+                      encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except OSError as e:
+            print(f"[source] 原文留档失败: {e}", flush=True)
+    if orig and isinstance(orig, tuple) and len(orig) == 2:
+        oname, blob = orig
+        ext = os.path.splitext(oname or "")[1].lower()
+        if ext in ALLOWED_EXT and isinstance(blob, (bytes, bytearray)):
+            try:
+                with open(os.path.join(SOURCE_DIR, stem + ext), "wb") as f:
+                    f.write(blob)
+            except OSError as e:
+                print(f"[source] 原文件留档失败: {e}", flush=True)
     with open(os.path.join(REPORTS, fname), "w", encoding="utf-8") as f:
         f.write(md)
     return fname
@@ -136,14 +162,15 @@ def _close_steps(job: dict):
         steps[-1]["secs"] = round(time.time() - steps[-1]["t0"], 1)
 
 
-def _run_single(jid, text, title, mode, critique=False, story=True, dtype=""):
+def _run_single(jid, text, title, mode, critique=False, story=True, dtype="",
+                orig=None):
     job = JOBS[jid]
     progress = _make_progress(job)
     try:
         md, st = deepread.deepread_text(text, title, mode, progress=progress,
                                         critique=critique, story=story,
                                         dtype=dtype)
-        fname = _save_report(md, title, mode)
+        fname = _save_report(md, title, mode, text, orig)
         with JOB_LOCK:
             _close_steps(job)
             job.update(state="done", md=md, file=fname,
@@ -165,7 +192,7 @@ def _run_compare(jid, text, title, mode=None, critique=False, story=True,
     try:
         reports, merged, summary = deepread.deepread_compare(
             text, title, progress=progress, dtype=dtype, modes=modes)
-        fname = _save_report(merged, title, "对比")
+        fname = _save_report(merged, title, "对比", text)
         with JOB_LOCK:
             _close_steps(job)
             job.update(state="done", md=merged, reports=reports, file=fname,
@@ -177,13 +204,15 @@ def _run_compare(jid, text, title, mode=None, critique=False, story=True,
 
 
 def _submit(fn, text, title, mode="deep", critique=False, story=True,
-            dtype="", modes=None):
+            dtype="", modes=None, orig=None):
     jid = f"{int(time.time()*1000):x}"[-10:]
     with JOB_LOCK:
         JOBS[jid] = {"state": "running", "stage": "map", "done": 0,
                      "total": 0, "title": title, "mode": mode,
                      "t": time.time()}
     kwargs = {"modes": modes} if modes is not None else {}
+    if orig is not None:
+        kwargs["orig"] = orig
 
     def _safe(jid=jid):
         try:
@@ -226,6 +255,9 @@ def _queue_worker():
         rec["stage"] = "parse"
         try:
             path = rec.pop("path", None)
+            orig_blob = (open(path, "rb").read() if path and os.path.isfile(path)
+                         else None)
+            orig_name = rec.get("name") or ""
             text = deepread.read_any(path, progress=_mk_progress(rec)) if path \
                 else rec.get("text") or ""
             if path and os.path.exists(path):
@@ -237,7 +269,9 @@ def _queue_worker():
                 text, rec["title"], rec["mode"],
                 progress=_mk_progress(rec), critique=rec.get("critique", False),
                 story=rec.get("story", True), dtype=rec.get("dtype", ""))
-            fname = _save_report(md, rec["title"], rec["mode"])
+            fname = _save_report(md, rec["title"], rec["mode"], text,
+                                 (rec.get("name"), orig_blob)
+                                 if orig_blob and orig_name else None)
             rec.update(state="done", file=fname, nchar=st["nchar"],
                        is_narrative=st.get("is_narrative", False),
                        dtype=st.get("dtype", "general"),
@@ -394,6 +428,31 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json({"md": open(p, encoding="utf-8").read(),
                             "title": name})
+        elif u.path == "/api/source":
+            name = (q.get("name") or [""])[0]
+            if (not name or ".." in name or "/" in name or "\\" in name
+                    or name != os.path.basename(name)):
+                self._json({"error": "非法文件名"}, 400)
+                return
+            p = os.path.join(SOURCE_DIR, name)
+            if not os.path.isfile(p):
+                self._json({"error": "原文不存在"}, 404)
+                return
+            if name.endswith(".source.txt"):
+                self._json({"kind": "text", "name": name,
+                            "text": open(p, encoding="utf-8").read()})
+            else:                                   # 原书/原图，交给浏览器直接打开
+                ext = os.path.splitext(name)[1].lower()
+                mime = {".pdf": "application/pdf", ".png": "image/png",
+                        ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                        ".webp": "image/webp", ".bmp": "image/bmp",
+                        ".docx": "application/vnd.openxmlformats-officedocument"
+                                 ".wordprocessingml.document",
+                        ".epub": "application/epub+zip",
+                        ".txt": "text/plain; charset=utf-8",
+                        ".md": "text/markdown; charset=utf-8"}.get(
+                            ext, "application/octet-stream")
+                self._send(200, open(p, "rb").read(), mime)
         elif u.path == "/api/history":
             items = []
             for fn in sorted(os.listdir(REPORTS), reverse=True)[:80]:
@@ -403,8 +462,19 @@ class Handler(BaseHTTPRequestHandler):
                                   "size": 0,
                                   "mtime": int(os.path.getmtime(p) * 1000)})
                 elif fn.endswith(".md"):
+                    stem = fn[:-3]
+                    src_txt = stem + ".source.txt"
+                    orig = ""
+                    for ext in (".pdf", ".png", ".jpg", ".jpeg", ".webp",
+                                ".bmp", ".docx", ".epub", ".txt", ".md"):
+                        if os.path.isfile(os.path.join(SOURCE_DIR, stem + ext)):
+                            orig = stem + ext
+                            break
                     items.append({"file": fn, "type": "file",
                                   "size": os.path.getsize(p),
+                                  "source": src_txt if os.path.isfile(
+                                      os.path.join(SOURCE_DIR, src_txt)) else "",
+                                  "orig": orig,
                                   "mtime": int(os.path.getmtime(p) * 1000)})
             items.sort(key=lambda x: -x["mtime"])
             self._json({"items": items[:60]})
@@ -505,10 +575,16 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 try:
                     if os.path.isdir(p):
-                        import shutil
                         shutil.rmtree(p)          # distill 技能包目录整体删除
                     else:
                         os.remove(p)
+                        stem = name[:-3] if name.endswith(".md") else name
+                        for f in os.listdir(SOURCE_DIR):   # 报告对应原文一并清理
+                            if f == stem + ".source.txt" or f.startswith(stem + "."):
+                                try:
+                                    os.remove(os.path.join(SOURCE_DIR, f))
+                                except OSError:
+                                    pass
                     deleted += 1
                 except Exception as e:  # noqa: BLE001
                     errors.append(f"{name}: {e}")
@@ -557,7 +633,8 @@ class Handler(BaseHTTPRequestHandler):
                       fields.get("mode") or "deep",
                       fields.get("critique") == "1",
                       fields.get("story", "1") != "0",
-                      fields.get("dtype") or "")
+                      fields.get("dtype") or "",
+                      orig=(os.path.basename(filename), blob))
         self._json({"id": jid, "nchar": deepread.text_len(text)})
 
     def _route_batch(self, raw):
